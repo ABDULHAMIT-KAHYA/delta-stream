@@ -243,3 +243,154 @@ fn schema_migration_rejects_invalid_metadata_without_mutation() {
         })
     );
 }
+#[test]
+fn v5_generic_decoder_rejects_wrong_target_without_mutation() {
+    use delta_stream::{packet::PacketKind, DeltaError, GenericDecoder, GenericEncoder};
+
+    let mut encoder = GenericEncoder::<DemoState>::default()
+        .with_wire_version(5)
+        .unwrap();
+
+    let mut decoder = GenericDecoder::<DemoState>::default();
+
+    let initial = DemoState {
+        x: 1,
+        label: "a".repeat(4096),
+    };
+
+    let next = DemoState {
+        x: 2,
+        label: initial.label.clone(),
+    };
+
+    let snapshot = encoder.encode(&initial).unwrap();
+
+    assert_eq!(snapshot.wire_version(), 5);
+
+    decoder.apply_packet(snapshot).unwrap();
+
+    let valid = encoder.encode(&next).unwrap();
+
+    assert_eq!(valid.kind, PacketKind::Delta);
+    assert_eq!(valid.wire_version(), 5);
+
+    let expected = valid.target_hash.unwrap();
+
+    let invalid = valid.clone().with_target_hash(expected ^ 1);
+
+    let wire = invalid.encode().unwrap();
+
+    assert!(matches!(
+        decoder.apply_packet(Packet::decode(&wire).unwrap()),
+        Err(DeltaError::TargetHashMismatch { .. })
+    ));
+
+    assert_eq!(decoder.sequence(), Some(1));
+    assert_eq!(decoder.state(), Some(&initial));
+
+    decoder.apply_packet(valid).unwrap();
+
+    assert_eq!(decoder.sequence(), Some(2));
+    assert_eq!(decoder.state(), Some(&next));
+}
+
+#[test]
+fn v5_high_level_api_roundtrips() {
+    let mut publisher = StatePublisher::<DemoState>::new()
+        .with_wire_version(5)
+        .unwrap();
+
+    let mut subscriber = StateSubscriber::<DemoState>::new();
+
+    for x in 0..10 {
+        let state = DemoState {
+            x,
+            label: "stable-state".repeat(256),
+        };
+
+        let wire = publisher.encode(&state).unwrap();
+
+        assert_eq!(wire[2], 5);
+
+        subscriber.receive(&wire).unwrap();
+
+        assert_eq!(subscriber.state(), Some(&state));
+        assert_eq!(subscriber.sequence(), Some(x + 1));
+    }
+}
+#[test]
+fn v5_nested_hashmaps_converge() {
+    use delta_stream::{packet::PacketKind, AdaptivePolicy, GenericDecoder, GenericEncoder};
+    use std::collections::HashMap;
+
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct MapState {
+        counter: u64,
+        data: HashMap<String, HashMap<String, u64>>,
+    }
+
+    impl delta_stream::DeltaState for MapState {
+        const SCHEMA_NAME: &'static str = "test/nested-map/v1";
+    }
+
+    let policy = AdaptivePolicy {
+        enable_zstd: false,
+        ..AdaptivePolicy::default()
+    };
+
+    let mut encoder = GenericEncoder::<MapState>::with_policy(policy)
+        .with_wire_version(5)
+        .unwrap();
+
+    let mut decoder = GenericDecoder::<MapState>::default();
+
+    let mut data = HashMap::new();
+
+    for i in 0..32 {
+        let mut inner = HashMap::new();
+
+        for j in 0..32 {
+            inner.insert(format!("key-{j}"), i * 32 + j);
+        }
+
+        data.insert(format!("group-{i}"), inner);
+    }
+
+    let mut state = MapState { counter: 0, data };
+
+    let snapshot = encoder.encode(&state).unwrap();
+    let wire = snapshot.encode().unwrap();
+
+    decoder
+        .apply_packet(Packet::decode(&wire).unwrap())
+        .unwrap();
+
+    assert_eq!(decoder.state(), Some(&state));
+
+    for counter in 1..=32 {
+        state.counter = counter;
+
+        let packet = encoder.encode(&state).unwrap();
+
+        assert_eq!(packet.kind, PacketKind::Delta);
+        assert!(packet.target_hash.is_some());
+
+        let wire = packet.encode().unwrap();
+
+        decoder
+            .apply_packet(Packet::decode(&wire).unwrap())
+            .unwrap();
+
+        assert_eq!(decoder.state(), Some(&state));
+        assert_eq!(decoder.sequence(), Some(counter + 1));
+    }
+
+    let recovery = encoder.recovery_snapshot(&state).unwrap();
+    let mut recovered = GenericDecoder::<MapState>::default();
+
+    recovered.apply_packet(recovery).unwrap();
+
+    assert_eq!(recovered.state(), Some(&state));
+    assert_eq!(recovered.sequence(), Some(33));
+    assert_eq!(encoder.sequence(), 33);
+}

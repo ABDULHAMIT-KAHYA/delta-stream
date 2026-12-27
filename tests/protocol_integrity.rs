@@ -1,4 +1,4 @@
-use delta_stream::{
+﻿use delta_stream::{
     packet::KNOWN_FLAGS,
     reorder::ReorderDecoder,
     sync::{agent_schema_hash, fnv1a64},
@@ -236,7 +236,7 @@ fn v4_rejects_corrupted_checksum() {
 fn unsupported_wire_versions_are_rejected() {
     let packet = Packet::snapshot(1, 123, 456, vec![1, 2, 3]);
 
-    for version in [0, 1, 5, 255] {
+    for version in [0, 1, 6, 255] {
         assert!(matches!(
             packet.encode_with_version(version),
             Err(DeltaError::ProtocolVersionRange { .. })
@@ -256,4 +256,228 @@ fn v4_compressed_packet_roundtrips() {
 
     assert_eq!(decoded, compressed);
     assert_eq!(decoded.logical_payload().unwrap(), packet.payload);
+}
+
+#[test]
+fn v5_wire_roundtrip() {
+    let packet = Packet::delta(10, 9, 123, 456, vec![1, 2, 3]).with_target_hash(789);
+
+    let wire = packet.encode().unwrap();
+
+    assert_eq!(wire[2], 5);
+    assert_eq!(wire.len(), 54 + packet.payload.len());
+    assert_eq!(wire.len(), packet.encoded_len());
+    assert_eq!(Packet::decode(&wire).unwrap(), packet);
+}
+
+#[test]
+fn v5_rejects_corrupted_target_hash() {
+    let packet = Packet::delta(10, 9, 123, 456, vec![1, 2, 3]).with_target_hash(789);
+
+    for offset in 46..54 {
+        let mut wire = packet.encode().unwrap();
+        wire[offset] ^= 1;
+
+        assert!(matches!(
+            Packet::decode(&wire),
+            Err(DeltaError::ChecksumMismatch { .. })
+        ));
+    }
+}
+
+#[test]
+fn v5_requires_target_hash() {
+    let packet = Packet::delta(2, 1, 123, 456, vec![1]);
+
+    assert!(matches!(
+        packet.encode_with_version(5),
+        Err(DeltaError::InvalidPacket(_))
+    ));
+}
+
+#[test]
+fn v5_prevents_silent_integrity_downgrade() {
+    let packet = Packet::delta(2, 1, 123, 456, vec![1]).with_target_hash(789);
+
+    for version in [2, 3, 4] {
+        assert!(matches!(
+            packet.encode_with_version(version),
+            Err(DeltaError::InvalidPacket(_))
+        ));
+    }
+}
+
+#[test]
+fn v5_snapshot_rejects_inconsistent_target_hash() {
+    let packet = Packet::snapshot(1, 123, 456, vec![1]).with_target_hash(789);
+
+    assert!(matches!(packet.encode(), Err(DeltaError::InvalidPacket(_))));
+}
+
+#[test]
+fn v5_zero_target_hash_is_valid_metadata() {
+    let packet = Packet::delta(2, 1, 123, 456, vec![1]).with_target_hash(0);
+
+    let wire = packet.encode().unwrap();
+
+    assert_eq!(Packet::decode(&wire).unwrap(), packet);
+}
+
+#[test]
+fn v5_compressed_packet_preserves_target_hash() {
+    let payload = vec![42; 4096];
+    let hash = fnv1a64(&payload);
+
+    let packet = Packet::snapshot(1, hash, 456, payload.clone()).with_target_hash(hash);
+
+    let compressed = packet.zstd_candidate(1, 16).unwrap();
+
+    assert!(compressed.is_compressed());
+    assert_eq!(compressed.target_hash, Some(hash));
+
+    let wire = compressed.encode().unwrap();
+    let decoded = Packet::decode(&wire).unwrap();
+
+    assert_eq!(wire[2], 5);
+    assert_eq!(decoded, compressed);
+    assert_eq!(decoded.logical_payload().unwrap(), payload);
+}
+#[test]
+fn v5_agent_decoder_rejects_wrong_target_without_mutation() {
+    let mut encoder = Encoder::default().with_wire_version(5).unwrap();
+
+    let mut decoder = delta_stream::Decoder::default();
+
+    let initial = AgentState::demo();
+    let next = initial.advance();
+
+    let snapshot = encoder.encode(&initial).unwrap();
+    assert_eq!(snapshot.wire_version(), 5);
+
+    decoder.apply_packet(snapshot).unwrap();
+
+    let valid = encoder.encode(&next).unwrap();
+
+    assert_eq!(valid.kind, delta_stream::packet::PacketKind::Delta);
+
+    let expected = valid.target_hash.unwrap();
+    let invalid = valid.clone().with_target_hash(expected ^ 1);
+
+    // Valid wire checksum, incorrect reconstructed-state hash.
+    let wire = invalid.encode().unwrap();
+    let invalid = Packet::decode(&wire).unwrap();
+
+    assert!(matches!(
+        decoder.apply_packet(invalid),
+        Err(DeltaError::TargetHashMismatch { .. })
+    ));
+
+    assert_eq!(decoder.sequence(), Some(1));
+    assert_eq!(decoder.state(), Some(&initial));
+
+    // Rejection must not poison the replay window.
+    decoder.apply_packet(valid).unwrap();
+
+    assert_eq!(decoder.sequence(), Some(2));
+    assert_eq!(decoder.state(), Some(&next));
+}
+
+#[test]
+fn v5_agent_recovery_preserves_integrity_and_sequence() {
+    let mut encoder = Encoder::default().with_wire_version(5).unwrap();
+
+    let state = AgentState::demo();
+
+    encoder.encode(&state).unwrap();
+
+    let before = encoder.sequence();
+    let recovery = encoder.recovery_snapshot(&state).unwrap();
+
+    assert_eq!(encoder.sequence(), before);
+    assert_eq!(recovery.sequence, before);
+    assert_eq!(recovery.wire_version(), 5);
+    assert_eq!(recovery.target_hash, Some(recovery.base_hash));
+
+    let wire = recovery.encode().unwrap();
+
+    let mut decoder = delta_stream::Decoder::default();
+    decoder
+        .apply_packet(Packet::decode(&wire).unwrap())
+        .unwrap();
+
+    assert_eq!(decoder.state(), Some(&state));
+    assert_eq!(decoder.sequence(), Some(before));
+}
+#[test]
+fn v5_byte_encoders_preserve_target_integrity() {
+    use delta_stream::{packet::PacketKind, ByteStateEncoder, FastByteStateEncoder};
+
+    let schema = "protocol/v5/bytes";
+
+    let initial: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+
+    let mut next = initial.clone();
+    next[1024] ^= 1;
+
+    let mut standard = ByteStateEncoder::new(schema).with_wire_version(5).unwrap();
+
+    let mut fast = FastByteStateEncoder::new(schema)
+        .with_wire_version(5)
+        .unwrap();
+
+    let streams = [
+        (
+            standard.encode(&initial).unwrap(),
+            standard.encode(&next).unwrap(),
+            standard.recovery_snapshot(&next).unwrap(),
+        ),
+        (
+            fast.encode(&initial).unwrap(),
+            fast.encode(&next).unwrap(),
+            fast.recovery_snapshot(&next).unwrap(),
+        ),
+    ];
+
+    for (snapshot, valid, recovery) in streams {
+        let mut decoder = ByteStateDecoder::new(schema);
+
+        assert_eq!(snapshot.wire_version(), 5);
+        assert_eq!(snapshot.target_hash, Some(fnv1a64(&initial)));
+
+        decoder.apply(snapshot).unwrap();
+
+        assert_eq!(valid.kind, PacketKind::Delta);
+        assert_eq!(valid.wire_version(), 5);
+        assert_eq!(valid.target_hash, Some(fnv1a64(&next)));
+
+        let invalid = valid.clone().with_target_hash(fnv1a64(&next) ^ 1);
+
+        let wire = invalid.encode().unwrap();
+
+        assert!(matches!(
+            decoder.apply(Packet::decode(&wire).unwrap()),
+            Err(DeltaError::TargetHashMismatch { .. })
+        ));
+
+        assert_eq!(decoder.sequence(), Some(1));
+        assert_eq!(decoder.state(), Some(initial.as_slice()));
+
+        decoder.apply(valid).unwrap();
+
+        assert_eq!(decoder.sequence(), Some(2));
+        assert_eq!(decoder.state(), Some(next.as_slice()));
+
+        assert_eq!(recovery.kind, PacketKind::Snapshot);
+        assert_eq!(recovery.sequence, 2);
+        assert_eq!(recovery.wire_version(), 5);
+        assert_eq!(recovery.target_hash, Some(fnv1a64(&next)));
+
+        let mut recovered = ByteStateDecoder::new(schema);
+        recovered.apply(recovery).unwrap();
+
+        assert_eq!(recovered.state(), Some(next.as_slice()));
+    }
+
+    assert_eq!(standard.sequence(), 2);
+    assert_eq!(fast.sequence(), 2);
 }

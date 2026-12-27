@@ -2,9 +2,10 @@ use crate::error::DeltaError;
 
 const MAGIC: [u8; 2] = *b"DS";
 pub const MIN_WIRE_VERSION: u8 = 2;
-pub const WIRE_VERSION: u8 = 4;
+pub const WIRE_VERSION: u8 = 5;
 pub const DEFAULT_WIRE_VERSION: u8 = 3;
 const HEADER_LEN: usize = 46;
+const V5_HEADER_LEN: usize = 54;
 const CHECKSUM_OFFSET: usize = 38;
 const CHECKSUM_END: usize = 42;
 
@@ -28,7 +29,7 @@ pub struct DecodeConfig {
 impl Default for DecodeConfig {
     fn default() -> Self {
         Self {
-            max_packet_bytes: HEADER_LEN + MAX_WIRE_PAYLOAD,
+            max_packet_bytes: V5_HEADER_LEN + MAX_WIRE_PAYLOAD,
             max_decompressed_bytes: MAX_LOGICAL_PAYLOAD,
         }
     }
@@ -57,6 +58,8 @@ pub struct Packet {
     pub base_hash: u64,
     pub schema_hash: u64,
     pub payload: Vec<u8>,
+    /// Present only for V5 packets. Zero is a valid hash.
+    pub target_hash: Option<u64>,
 }
 
 impl Packet {
@@ -69,6 +72,7 @@ impl Packet {
             base_hash: state_hash,
             schema_hash,
             payload,
+            target_hash: None,
         }
     }
 
@@ -87,11 +91,68 @@ impl Packet {
             base_hash,
             schema_hash,
             payload,
+            target_hash: None,
+        }
+    }
+
+    /// Enables V5 target-state integrity on this packet.
+    pub fn with_target_hash(mut self, target_hash: u64) -> Self {
+        self.target_hash = Some(target_hash);
+        self
+    }
+
+    /// Default serialization version for this packet.
+    pub fn wire_version(&self) -> u8 {
+        if self.target_hash.is_some() {
+            5
+        } else {
+            DEFAULT_WIRE_VERSION
+        }
+    }
+
+    fn header_len(version: u8) -> usize {
+        if version == 5 {
+            V5_HEADER_LEN
+        } else {
+            HEADER_LEN
         }
     }
 
     pub fn encoded_len(&self) -> usize {
-        HEADER_LEN + self.payload.len()
+        Self::header_len(self.wire_version()) + self.payload.len()
+    }
+
+    pub fn encoded_len_with_version(&self, version: u8) -> Result<usize, DeltaError> {
+        self.validate_version(version)?;
+        Ok(Self::header_len(version) + self.payload.len())
+    }
+
+    fn validate_version(&self, version: u8) -> Result<(), DeltaError> {
+        if !(MIN_WIRE_VERSION..=WIRE_VERSION).contains(&version) {
+            return Err(DeltaError::ProtocolVersionRange {
+                received: version,
+                min_supported: MIN_WIRE_VERSION,
+                max_supported: WIRE_VERSION,
+            });
+        }
+        match (version, self.target_hash) {
+            (5, None) => Err(DeltaError::InvalidPacket(
+                "V5 requires a target hash".into(),
+            )),
+            (2..=4, Some(_)) => Err(DeltaError::InvalidPacket(
+                "cannot discard V5 target hash".into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn verify_target_hash(&self, actual: u64) -> Result<(), DeltaError> {
+        if let Some(expected) = self.target_hash {
+            if expected != actual {
+                return Err(DeltaError::TargetHashMismatch { expected, actual });
+            }
+        }
+        Ok(())
     }
 
     pub fn is_compressed(&self) -> bool {
@@ -153,7 +214,7 @@ impl Packet {
 
     /// Serializes this packet into the DeltaStream wire format.
     /// The returned bytes are transport-independent and include the packet header,
-    /// payload length, and CRC32 payload checksum.
+    /// payload length, and version-specific CRC32 checksum.
     pub fn to_bytes(&self) -> Result<Vec<u8>, DeltaError> {
         self.encode()
     }
@@ -174,9 +235,16 @@ impl Packet {
     pub(crate) fn validate_wire(&self) -> Result<u32, DeltaError> {
         Self::validate_metadata(self.kind, self.flags, self.sequence, self.base_sequence)?;
 
+        if self.kind == PacketKind::Snapshot
+            && self.target_hash.is_some_and(|hash| hash != self.base_hash)
+        {
+            return Err(DeltaError::InvalidPacket(
+                "snapshot target hash must match state hash".into(),
+            ));
+        }
         if self.payload.len() > MAX_WIRE_PAYLOAD {
             return Err(DeltaError::PacketTooLarge {
-                limit: HEADER_LEN + MAX_WIRE_PAYLOAD,
+                limit: Self::header_len(self.wire_version()) + MAX_WIRE_PAYLOAD,
                 actual: self.encoded_len(),
             });
         }
@@ -221,21 +289,15 @@ impl Packet {
     }
     /// Serializes this packet into the DeltaStream wire format.
     pub fn encode(&self) -> Result<Vec<u8>, DeltaError> {
-        self.encode_with_version(DEFAULT_WIRE_VERSION)
+        self.encode_with_version(self.wire_version())
     }
 
-    /// Versions 2 and 3 checksum the payload; version 4 also covers the header.
+    /// Versions 2 and 3 checksum the payload; versions 4 and 5 also cover the header.
     pub fn encode_with_version(&self, version: u8) -> Result<Vec<u8>, DeltaError> {
-        if !(MIN_WIRE_VERSION..=WIRE_VERSION).contains(&version) {
-            return Err(DeltaError::ProtocolVersionRange {
-                received: version,
-                min_supported: MIN_WIRE_VERSION,
-                max_supported: WIRE_VERSION,
-            });
-        }
+        self.validate_version(version)?;
 
         let payload_len = self.validate_wire()?;
-        let mut out = Vec::with_capacity(self.encoded_len());
+        let mut out = Vec::with_capacity(self.encoded_len_with_version(version)?);
         out.extend_from_slice(&MAGIC);
         out.push(version);
         out.push(self.kind as u8);
@@ -246,6 +308,9 @@ impl Packet {
         out.extend_from_slice(&self.schema_hash.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&payload_len.to_le_bytes());
+        if let Some(hash) = self.target_hash {
+            out.extend_from_slice(&hash.to_le_bytes());
+        }
         out.extend_from_slice(&self.payload);
 
         let checksum = Self::wire_checksum(version, &out);
@@ -258,7 +323,9 @@ impl Packet {
     }
 
     pub fn decode_with_config(bytes: &[u8], config: &DecodeConfig) -> Result<Self, DeltaError> {
-        let limit = config.max_packet_bytes.min(HEADER_LEN + MAX_WIRE_PAYLOAD);
+        let limit = config
+            .max_packet_bytes
+            .min(V5_HEADER_LEN + MAX_WIRE_PAYLOAD);
 
         if bytes.len() > limit {
             return Err(DeltaError::PacketTooLarge {
@@ -284,6 +351,20 @@ impl Packet {
                 min_supported: MIN_WIRE_VERSION,
                 max_supported: WIRE_VERSION,
             });
+        }
+
+        let header_len = Self::header_len(version);
+        let limit = config.max_packet_bytes.min(header_len + MAX_WIRE_PAYLOAD);
+        if bytes.len() > limit {
+            return Err(DeltaError::PacketTooLarge {
+                limit,
+                actual: bytes.len(),
+            });
+        }
+        if bytes.len() < header_len {
+            return Err(DeltaError::InvalidPacket(
+                "packet shorter than versioned header".into(),
+            ));
         }
 
         let kind = match bytes[3] {
@@ -340,7 +421,7 @@ impl Packet {
                 .map_err(|_| DeltaError::InvalidPacket("truncated payload length".into()))?,
         ) as usize;
 
-        let expected_len = HEADER_LEN
+        let expected_len = header_len
             .checked_add(payload_len)
             .ok_or_else(|| DeltaError::InvalidPacket("packet length arithmetic overflow".into()))?;
 
@@ -355,7 +436,7 @@ impl Packet {
             return Err(DeltaError::InvalidPacket("payload length mismatch".into()));
         }
 
-        let payload = &bytes[HEADER_LEN..];
+        let payload = &bytes[header_len..];
         let actual = Self::wire_checksum(version, bytes);
 
         if actual != checksum {
@@ -363,6 +444,19 @@ impl Packet {
                 expected: checksum,
                 actual,
             });
+        }
+
+        let target_hash = if version == 5 {
+            Some(u64::from_le_bytes(bytes[46..54].try_into().map_err(
+                |_| DeltaError::InvalidPacket("truncated target hash".into()),
+            )?))
+        } else {
+            None
+        };
+        if kind == PacketKind::Snapshot && target_hash.is_some_and(|hash| hash != base_hash) {
+            return Err(DeltaError::InvalidPacket(
+                "snapshot target hash must match state hash".into(),
+            ));
         }
 
         Ok(Self {
@@ -373,6 +467,7 @@ impl Packet {
             base_hash,
             schema_hash,
             payload: payload.to_vec(),
+            target_hash,
         })
     }
 }

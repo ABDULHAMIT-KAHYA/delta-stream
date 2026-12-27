@@ -68,15 +68,26 @@ impl<T: DeltaState> StatePublisher<T> {
         }
     }
 
+    /// Selects the wire version before publishing begins.
+    pub fn with_wire_version(mut self, version: u8) -> Result<Self, DeltaError> {
+        self.encoder = self.encoder.with_wire_version(version)?;
+        Ok(self)
+    }
+
+    pub fn wire_version(&self) -> u8 {
+        self.encoder.wire_version()
+    }
+
     /// Encodes a new authoritative state into transport-independent bytes.
     ///
     /// This is the high-level publishing path. It creates either a snapshot or delta
     /// with the same logic as [`Publisher::update`], then serializes that packet with
-    /// [`Packet::to_bytes`]. The returned bytes can be carried by any byte-capable
+    /// [`Packet::encode_with_version`]. The returned bytes can be carried by any byte-capable
     /// transport, including TCP, WebSocket, PubNub, MQTT, NATS, UDP with reliability
     /// handled externally, files, IPC, or an in-memory channel.
     pub fn encode(&mut self, state: &T) -> Result<Vec<u8>, DeltaError> {
-        self.update(state)?.to_bytes()
+        let version = self.encoder.wire_version();
+        self.update(state)?.encode_with_version(version)
     }
 
     /// Encodes a new authoritative state as a packet.
@@ -145,6 +156,11 @@ impl<T: DeltaState> PublisherBuilder<T> {
     pub fn zstd_level(mut self, level: i32) -> Self {
         self.policy.zstd_level = level;
         self
+    }
+
+    /// Builds a publisher using an explicitly selected wire version.
+    pub fn build_with_wire_version(self, version: u8) -> Result<StatePublisher<T>, DeltaError> {
+        self.build().with_wire_version(version)
     }
 
     /// Builds the publisher.

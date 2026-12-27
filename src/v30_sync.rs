@@ -1,7 +1,7 @@
 use crate::{
     error::DeltaError,
     fast_selector::{ChangeProfile, SelectorPolicy, StrategyAdvisor},
-    packet::{Packet, MAX_LOGICAL_PAYLOAD},
+    packet::{Packet, DEFAULT_WIRE_VERSION, MAX_LOGICAL_PAYLOAD, MIN_WIRE_VERSION, WIRE_VERSION},
     runtime::RuntimeMetrics,
     smart_delta::{self, SmartDeltaKind, SmartDeltaPolicy},
     sync::fnv1a64,
@@ -49,6 +49,7 @@ pub struct V30Decision {
 #[derive(Debug)]
 pub struct FastByteStateEncoder {
     sequence: u64,
+    wire_version: u8,
     previous: Option<Vec<u8>>,
     schema_hash: u64,
     policy: V30Policy,
@@ -64,6 +65,7 @@ impl FastByteStateEncoder {
     pub fn with_policy(schema_name: &str, policy: V30Policy) -> Self {
         Self {
             sequence: 0,
+            wire_version: DEFAULT_WIRE_VERSION,
             previous: None,
             schema_hash: fnv1a64(schema_name.as_bytes()),
             advisor: StrategyAdvisor::new(policy.selector),
@@ -71,6 +73,27 @@ impl FastByteStateEncoder {
             metrics: RuntimeMetrics::default(),
             last_decision: None,
         }
+    }
+
+    pub fn with_wire_version(mut self, version: u8) -> Result<Self, DeltaError> {
+        if !(MIN_WIRE_VERSION..=WIRE_VERSION).contains(&version) {
+            return Err(DeltaError::ProtocolVersionRange {
+                received: version,
+                min_supported: MIN_WIRE_VERSION,
+                max_supported: WIRE_VERSION,
+            });
+        }
+        if self.sequence != 0 && self.wire_version != version {
+            return Err(DeltaError::InvalidState(
+                "cannot change wire version after encoding",
+            ));
+        }
+        self.wire_version = version;
+        Ok(self)
+    }
+
+    pub fn wire_version(&self) -> u8 {
+        self.wire_version
     }
 
     pub fn encode(&mut self, current: &[u8]) -> Result<Packet, DeltaError> {
@@ -88,6 +111,12 @@ impl FastByteStateEncoder {
             self.schema_hash,
             current.to_vec(),
         );
+        let target_hash = snapshot.base_hash;
+        let snapshot = if self.wire_version == 5 {
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
         let snapshot_bytes = snapshot.encoded_len();
         let mut best = snapshot;
         let mut mode = V30EncodeMode::Snapshot;
@@ -113,6 +142,11 @@ impl FastByteStateEncoder {
                     self.schema_hash,
                     candidate.payload,
                 );
+                let delta = if self.wire_version == 5 {
+                    delta.with_target_hash(target_hash)
+                } else {
+                    delta
+                };
                 if delta.payload.len() > MAX_LOGICAL_PAYLOAD {
                     continue;
                 }
@@ -194,12 +228,18 @@ impl FastByteStateEncoder {
         if current.len() > MAX_LOGICAL_PAYLOAD {
             return Err(DeltaError::ResourceLimit("byte state size"));
         }
-        Ok(Packet::snapshot(
+        let snapshot = Packet::snapshot(
             self.sequence,
             fnv1a64(current),
             self.schema_hash,
             current.to_vec(),
-        ))
+        );
+        let target_hash = snapshot.base_hash;
+        Ok(if self.wire_version == 5 {
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        })
     }
     pub fn sequence(&self) -> u64 {
         self.sequence

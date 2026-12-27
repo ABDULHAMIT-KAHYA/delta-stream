@@ -1,6 +1,9 @@
 use crate::{
     error::DeltaError,
-    packet::{DecodeConfig, Packet, PacketKind, MAX_LOGICAL_PAYLOAD},
+    packet::{
+        DecodeConfig, Packet, PacketKind, DEFAULT_WIRE_VERSION, MAX_LOGICAL_PAYLOAD,
+        MIN_WIRE_VERSION, WIRE_VERSION,
+    },
     smart_delta::{self, AdaptiveTuner, SmartDeltaKind, SmartDeltaPolicy},
     sync::fnv1a64,
 };
@@ -45,6 +48,7 @@ impl Default for V25Policy {
 #[derive(Debug)]
 pub struct ByteStateEncoder {
     sequence: u64,
+    wire_version: u8,
     previous: Option<Vec<u8>>,
     schema_hash: u64,
     policy: V25Policy,
@@ -60,12 +64,34 @@ impl ByteStateEncoder {
     pub fn with_policy(schema_name: &str, policy: V25Policy) -> Self {
         Self {
             sequence: 0,
+            wire_version: DEFAULT_WIRE_VERSION,
             previous: None,
             schema_hash: fnv1a64(schema_name.as_bytes()),
             policy,
             tuner: AdaptiveTuner::new(),
             last_decision: None,
         }
+    }
+
+    pub fn with_wire_version(mut self, version: u8) -> Result<Self, DeltaError> {
+        if !(MIN_WIRE_VERSION..=WIRE_VERSION).contains(&version) {
+            return Err(DeltaError::ProtocolVersionRange {
+                received: version,
+                min_supported: MIN_WIRE_VERSION,
+                max_supported: WIRE_VERSION,
+            });
+        }
+        if self.sequence != 0 && self.wire_version != version {
+            return Err(DeltaError::InvalidState(
+                "cannot change wire version after encoding",
+            ));
+        }
+        self.wire_version = version;
+        Ok(self)
+    }
+
+    pub fn wire_version(&self) -> u8 {
+        self.wire_version
     }
 
     pub fn encode(&mut self, current: &[u8]) -> Result<Packet, DeltaError> {
@@ -83,6 +109,12 @@ impl ByteStateEncoder {
             self.schema_hash,
             current.to_vec(),
         );
+        let target_hash = snapshot.base_hash;
+        let snapshot = if self.wire_version == 5 {
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
         let snapshot_bytes = snapshot.encoded_len();
         let mut best = snapshot.clone();
         let mut mode = ByteEncodeMode::Snapshot;
@@ -109,16 +141,22 @@ impl ByteStateEncoder {
         }
 
         if let Some(previous) = &self.previous {
+            let previous_hash = fnv1a64(previous);
             for candidate in
                 smart_delta::encode_candidates(previous, current, self.policy.smart_delta)?
             {
                 let delta = Packet::delta(
                     sequence,
                     sequence - 1,
-                    fnv1a64(previous),
+                    previous_hash,
                     self.schema_hash,
                     candidate.payload,
                 );
+                let delta = if self.wire_version == 5 {
+                    delta.with_target_hash(target_hash)
+                } else {
+                    delta
+                };
                 if delta.payload.len() > MAX_LOGICAL_PAYLOAD {
                     continue;
                 }
@@ -176,6 +214,12 @@ impl ByteStateEncoder {
             self.schema_hash,
             current.to_vec(),
         );
+        let target_hash = snapshot.base_hash;
+        let snapshot = if self.wire_version == 5 {
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
         if self.policy.enable_zstd && self.tuner.should_try_zstd(snapshot.payload.len()) {
             snapshot.zstd_candidate(self.policy.zstd_level, self.policy.min_compression_savings)
         } else {
@@ -277,6 +321,10 @@ impl ByteStateDecoder {
                 )?
             }
         };
+        if packet.kind == PacketKind::Delta && packet.target_hash.is_some() {
+            packet.verify_target_hash(fnv1a64(&next))?;
+        }
+
         self.sequence = Some(packet.sequence);
         self.state = Some(next.clone());
         Ok(ByteApplyResult::Applied {

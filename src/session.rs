@@ -69,6 +69,20 @@ impl<T: RealtimeTransport> PublisherSession<T> {
             });
         }
 
+        if version == self.wire_version {
+            return Ok(self);
+        }
+        let encoder = Arc::get_mut(&mut self.encoder).ok_or(DeltaError::InvalidState(
+            "cannot change wire version after cloning session",
+        ))?;
+        if encoder.get_mut().sequence() != 0 {
+            return Err(DeltaError::InvalidState(
+                "cannot change wire version after publishing",
+            ));
+        }
+        let configured =
+            Encoder::with_policy(encoder.get_mut().policy()).with_wire_version(version)?;
+        *encoder.get_mut() = configured;
         self.wire_version = version;
         Ok(self)
     }

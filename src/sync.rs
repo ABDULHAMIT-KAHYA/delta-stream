@@ -6,11 +6,13 @@ use crate::{
         decode_agent_delta, decode_agent_state, encode_agent_delta, encode_agent_state, AgentDelta,
     },
     error::DeltaError,
-    packet::{DecodeConfig, Packet, PacketKind},
+    packet::{
+        DecodeConfig, Packet, PacketKind, DEFAULT_WIRE_VERSION, MIN_WIRE_VERSION, WIRE_VERSION,
+    },
     replay::ReplayWindow,
     schema::{
-        decode_generic_delta, decode_generic_snapshot, encode_generic_delta,
-        encode_generic_snapshot, DeltaState, JsonFieldDelta,
+        decode_generic_delta, decode_generic_snapshot, encode_canonical_snapshot,
+        encode_generic_delta, encode_generic_snapshot, DeltaState, JsonFieldDelta,
     },
     state::AgentState,
 };
@@ -41,12 +43,25 @@ fn raw_snapshot(sequence: u64, state: &AgentState) -> Result<Packet, DeltaError>
     Ok(snapshot)
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Encoder {
     sequence: u64,
     last_state: Option<AgentState>,
     policy: AdaptivePolicy,
     last_decision: Option<EncodeDecision>,
+    wire_version: u8,
+}
+
+impl Default for Encoder {
+    fn default() -> Self {
+        Self {
+            sequence: 0,
+            last_state: None,
+            policy: AdaptivePolicy::default(),
+            last_decision: None,
+            wire_version: DEFAULT_WIRE_VERSION,
+        }
+    }
 }
 
 impl Encoder {
@@ -57,6 +72,28 @@ impl Encoder {
         }
     }
 
+    /// Selects the wire version before encoding begins.
+    pub fn with_wire_version(mut self, version: u8) -> Result<Self, DeltaError> {
+        if !(MIN_WIRE_VERSION..=WIRE_VERSION).contains(&version) {
+            return Err(DeltaError::ProtocolVersionRange {
+                received: version,
+                min_supported: MIN_WIRE_VERSION,
+                max_supported: WIRE_VERSION,
+            });
+        }
+        if self.sequence != 0 && self.wire_version != version {
+            return Err(DeltaError::InvalidState(
+                "cannot change wire version after encoding",
+            ));
+        }
+        self.wire_version = version;
+        Ok(self)
+    }
+
+    pub fn wire_version(&self) -> u8 {
+        self.wire_version
+    }
+
     /// Builds safe snapshot and delta candidates and lets the configured policy
     /// policy choose raw or zstd-compressed representation.
     pub fn encode(&mut self, state: &AgentState) -> Result<Packet, DeltaError> {
@@ -65,6 +102,12 @@ impl Encoder {
             .checked_add(1)
             .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
         let snapshot = raw_snapshot(sequence, state)?;
+        let snapshot = if self.wire_version == 5 {
+            let target_hash = snapshot.base_hash;
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
 
         let (packet, decision) = match &self.last_state {
             None => self.policy.select_initial(snapshot)?,
@@ -77,6 +120,11 @@ impl Encoder {
                     agent_schema_hash(),
                     encode_agent_delta(&delta)?,
                 );
+                let delta = if self.wire_version == 5 {
+                    delta.with_target_hash(snapshot.base_hash)
+                } else {
+                    delta
+                };
                 self.policy.select(snapshot, delta)?
             }
         };
@@ -94,6 +142,12 @@ impl Encoder {
             .checked_add(1)
             .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
         let snapshot = raw_snapshot(sequence, state)?;
+        let snapshot = if self.wire_version == 5 {
+            let target_hash = snapshot.base_hash;
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
         let (packet, decision) = self.policy.select_initial(snapshot)?;
         packet.validate_wire()?;
         self.last_state = Some(state.clone());
@@ -107,6 +161,12 @@ impl Encoder {
     /// preventing one client's recovery from creating gaps for every other client.
     pub fn recovery_snapshot(&self, state: &AgentState) -> Result<Packet, DeltaError> {
         let snapshot = raw_snapshot(self.sequence, state)?;
+        let snapshot = if self.wire_version == 5 {
+            let target_hash = snapshot.base_hash;
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
         Ok(self.policy.select_initial(snapshot)?.0)
     }
 
@@ -197,6 +257,9 @@ impl Decoder {
                 let payload = packet.logical_payload_with_config(&DecodeConfig::default())?;
                 let delta = decode_agent_delta(&payload)?;
                 let next = delta.apply(current)?;
+                if packet.target_hash.is_some() {
+                    packet.verify_target_hash(state_hash(&next)?)?;
+                }
                 self.sequence = Some(packet.sequence);
                 self.state = Some(next.clone());
                 ApplyResult::Applied {
@@ -228,6 +291,7 @@ pub struct GenericEncoder<T: DeltaState> {
     last_state: Option<T>,
     policy: AdaptivePolicy,
     last_decision: Option<EncodeDecision>,
+    wire_version: u8,
 }
 
 impl<T: DeltaState> Default for GenericEncoder<T> {
@@ -237,6 +301,7 @@ impl<T: DeltaState> Default for GenericEncoder<T> {
             last_state: None,
             policy: AdaptivePolicy::default(),
             last_decision: None,
+            wire_version: DEFAULT_WIRE_VERSION,
         }
     }
 }
@@ -249,19 +314,55 @@ impl<T: DeltaState> GenericEncoder<T> {
         }
     }
 
+    /// Selects the wire version before encoding begins.
+    pub fn with_wire_version(mut self, version: u8) -> Result<Self, DeltaError> {
+        if !(MIN_WIRE_VERSION..=WIRE_VERSION).contains(&version) {
+            return Err(DeltaError::ProtocolVersionRange {
+                received: version,
+                min_supported: MIN_WIRE_VERSION,
+                max_supported: WIRE_VERSION,
+            });
+        }
+        if self.sequence != 0 && self.wire_version != version {
+            return Err(DeltaError::InvalidState(
+                "cannot change wire version after encoding",
+            ));
+        }
+        self.wire_version = version;
+        Ok(self)
+    }
+
+    pub fn wire_version(&self) -> u8 {
+        self.wire_version
+    }
+
     pub fn encode(&mut self, state: &T) -> Result<Packet, DeltaError> {
         let sequence = self
             .sequence
             .checked_add(1)
             .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
-        let bytes = encode_generic_snapshot(state)?;
+        let bytes = if self.wire_version == 5 {
+            encode_canonical_snapshot(state)?
+        } else {
+            encode_generic_snapshot(state)?
+        };
         let snapshot = Packet::snapshot(sequence, fnv1a64(&bytes), T::schema_hash(), bytes);
+        let snapshot = if self.wire_version == 5 {
+            let target_hash = snapshot.base_hash;
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
         snapshot.validate_wire()?;
 
         let (packet, decision) = match &self.last_state {
             None => self.policy.select_initial(snapshot)?,
             Some(previous) => {
-                let old = encode_generic_snapshot(previous)?;
+                let old = if self.wire_version == 5 {
+                    encode_canonical_snapshot(previous)?
+                } else {
+                    encode_generic_snapshot(previous)?
+                };
                 let delta = JsonFieldDelta::between(previous, state)?;
                 let delta = Packet::delta(
                     sequence,
@@ -270,6 +371,11 @@ impl<T: DeltaState> GenericEncoder<T> {
                     T::schema_hash(),
                     encode_generic_delta(&delta)?,
                 );
+                let delta = if self.wire_version == 5 {
+                    delta.with_target_hash(snapshot.base_hash)
+                } else {
+                    delta
+                };
                 self.policy.select(snapshot, delta)?
             }
         };
@@ -286,8 +392,18 @@ impl<T: DeltaState> GenericEncoder<T> {
             .sequence
             .checked_add(1)
             .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
-        let bytes = encode_generic_snapshot(state)?;
+        let bytes = if self.wire_version == 5 {
+            encode_canonical_snapshot(state)?
+        } else {
+            encode_generic_snapshot(state)?
+        };
         let snapshot = Packet::snapshot(sequence, fnv1a64(&bytes), T::schema_hash(), bytes);
+        let snapshot = if self.wire_version == 5 {
+            let target_hash = snapshot.base_hash;
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
         snapshot.validate_wire()?;
         let (packet, decision) = self.policy.select_initial(snapshot)?;
         packet.validate_wire()?;
@@ -298,8 +414,18 @@ impl<T: DeltaState> GenericEncoder<T> {
     }
 
     pub fn recovery_snapshot(&self, state: &T) -> Result<Packet, DeltaError> {
-        let bytes = encode_generic_snapshot(state)?;
+        let bytes = if self.wire_version == 5 {
+            encode_canonical_snapshot(state)?
+        } else {
+            encode_generic_snapshot(state)?
+        };
         let snapshot = Packet::snapshot(self.sequence, fnv1a64(&bytes), T::schema_hash(), bytes);
+        let snapshot = if self.wire_version == 5 {
+            let target_hash = snapshot.base_hash;
+            snapshot.with_target_hash(target_hash)
+        } else {
+            snapshot
+        };
         snapshot.validate_wire()?;
         Ok(self.policy.select_initial(snapshot)?.0)
     }
@@ -386,6 +512,10 @@ impl<T: DeltaState> GenericDecoder<T> {
                     return Err(DeltaError::InvalidState("snapshot hash mismatch"));
                 }
                 let state = decode_generic_snapshot::<T>(&payload)?;
+                if packet.target_hash.is_some() {
+                    let canonical = encode_canonical_snapshot(&state)?;
+                    packet.verify_target_hash(fnv1a64(&canonical))?;
+                }
                 self.sequence = Some(packet.sequence);
                 self.state = Some(state.clone());
                 GenericApplyResult::Applied {
@@ -404,7 +534,11 @@ impl<T: DeltaState> GenericDecoder<T> {
                     .state
                     .as_ref()
                     .ok_or(DeltaError::InvalidState("decoder has no base state"))?;
-                let current_bytes = encode_generic_snapshot(current)?;
+                let current_bytes = if packet.target_hash.is_some() {
+                    encode_canonical_snapshot(current)?
+                } else {
+                    encode_generic_snapshot(current)?
+                };
                 if fnv1a64(&current_bytes) != packet.base_hash {
                     return Ok(GenericApplyResult::NeedSnapshot {
                         local_sequence: self.sequence,
@@ -414,6 +548,10 @@ impl<T: DeltaState> GenericDecoder<T> {
                 let payload = packet.logical_payload_with_config(&self.decode_config)?;
                 let delta = decode_generic_delta(&payload)?;
                 let next = delta.apply(current)?;
+                if packet.target_hash.is_some() {
+                    let next_bytes = encode_canonical_snapshot(&next)?;
+                    packet.verify_target_hash(fnv1a64(&next_bytes))?;
+                }
                 self.sequence = Some(packet.sequence);
                 self.state = Some(next.clone());
                 GenericApplyResult::Applied {
