@@ -1,30 +1,61 @@
 # Changelog
+
 ## [0.32.0] - Unreleased
 
 ### Added
 
-- `Publisher::encode` for high-level packet creation and serialization.
-- `Subscriber::receive` for high-level packet decoding and application.
-- `DecodeConfig` and packet decoding size-limit APIs.
-- High-level synchronization and recovery examples.
-- Malformed-input, oversized-packet, decompression-limit, recovery, and external-style API tests.
-- Fuzz targets for packet parsing and subscriber receiving.
-- Public API benchmarks.
-- Compatibility documentation.
+- High-level `Publisher::encode` and `Subscriber::receive` APIs.
+- Configurable packet decoding and resource limits.
+- Wire V4 header and payload integrity validation.
+- Wire V5 reconstructed-state integrity verification.
+- Pluggable `StateCodec<T>` serialization interface.
+- JSON, optional CBOR, and optional MessagePack codecs.
+- Typed `CodecPublisher` and `CodecSubscriber` APIs.
+- Synchronization, recovery, and compatibility documentation.
+- Packet parsing and subscriber fuzz targets.
+- Serialization, strategy comparison, and public API benchmarks.
+- Property-based tests for change profiling and delta equivalence.
 
 ### Changed
 
 - README quickstart now uses the high-level API.
 - Expanded rustdoc for primary public synchronization types.
-- CI now includes rustdoc warnings, examples, benchmark compilation, and package validation.
 - Clarified transport-independent usage and decode safety limits.
+- Reduced unnecessary snapshot allocations and candidate cloning.
+- Reused previous-state buffers and cached state hashes.
+- Optimized change profiling with block-based comparisons.
+- Expanded CI coverage for feature configurations, documentation, examples, benchmarks, and packaging.
+
+### Fixed
+
+- Transactional state and sequence handling on failed encoding and decoding.
+- Strict packet metadata, sequence, and payload validation.
+- Integer overflow and malformed delta handling.
+- Oversized reconstruction and decompression rejection.
+- State preservation following failed integrity verification or deserialization.
+
+### Performance
+
+- V30 encoder benchmark latency decreased from 293.03 us to 246.67 us for a 100 KiB state with approximately 1% mutations.
+- Approximately 15.8% lower measured latency and 18.8% higher estimated update throughput in this benchmark.
+- Preserved existing sparse and range delta algorithms to avoid observed workload-specific regressions.
+- Performance results are workload-dependent and do not represent network throughput.
 
 ### Compatibility
 
 - Existing lower-level packet APIs remain available.
-- No intentional public API breaking changes.
-- The writer still emits wire version 3, and the reader still accepts wire versions 2 through 3.
-- 0.30.1 v2/v3 packets remain readable when schema, compression flags, checksum, and payload contents are compatible with the subscriber state type.
+- Legacy APIs retain wire V3 as the default.
+- Packet readers support wire versions 2 through 5.
+- Typed codec synchronization uses wire V5.
+- Existing v2/v3 packets remain readable when schema, compression flags, checksum, and payload contents are compatible.
+- CRC and state hashes provide corruption detection, not cryptographic authentication.
+
+### Validation
+
+- All-feature and no-default-feature compilation and regression suites passed.
+- V25 and V30 thousand-client fault and recovery simulations passed in release mode.
+- GitHub Actions CI passed for protocol-hardening commit `ad95134`.
+
 ## [0.30.1] - 2026-07-28
 
 ### Changed
