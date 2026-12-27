@@ -293,3 +293,372 @@ fn crdt_decode_rejects_oversized_input() {
         Err(CrdtError::EncodedValueTooLarge { .. })
     ));
 }
+
+use delta_stream::crdt::{
+    decode_crdt_envelope, encode_crdt_envelope, encode_crdt_envelope_with_config, CrdtCompression,
+    CrdtEncodeConfig, CrdtEnvelope, CrdtPayload, CrdtReplica, Dot, OrMap, OrSet,
+};
+
+#[test]
+fn dot_has_deterministic_order_and_identity() {
+    let a1 = Dot::new(id("a"), 1);
+    let a2 = Dot::new(id("a"), 2);
+    let b1 = Dot::new(id("b"), 1);
+    assert!(a1 < a2);
+    assert!(a2 < b1);
+    assert_eq!(a1.replica_id, id("a"));
+    assert_eq!(a1.counter, 1);
+}
+
+#[test]
+fn dot_serialization_round_trip() {
+    let dot = Dot::new(id("replica-a"), 9);
+    let bytes = encode_crdt(&dot).unwrap();
+    assert_eq!(
+        decode_crdt::<Dot>(&bytes, CrdtDecodeConfig::default()).unwrap(),
+        dot
+    );
+}
+
+#[test]
+fn orset_empty_add_duplicate_add_and_values() {
+    let a = id("a");
+    let mut set = OrSet::new();
+    assert!(set.is_empty());
+    assert!(set.add(&a, "rust".to_string()).unwrap());
+    assert!(set.add(&a, "rust".to_string()).unwrap());
+    assert!(set.contains(&"rust".to_string()));
+    assert_eq!(set.len(), 1);
+    assert_eq!(
+        set.values().cloned().collect::<Vec<_>>(),
+        vec!["rust".to_string()]
+    );
+}
+
+#[test]
+fn orset_independent_additions_and_observed_remove() {
+    let mut a = OrSet::new();
+    let mut b = OrSet::new();
+    a.add(&id("a"), "rust".to_string()).unwrap();
+    b.add(&id("b"), "pubnub".to_string()).unwrap();
+    a.merge(&b);
+    assert!(a.remove(&"rust".to_string()));
+    b.merge(&a);
+    assert!(!b.contains(&"rust".to_string()));
+    assert!(b.contains(&"pubnub".to_string()));
+}
+
+#[test]
+fn orset_concurrent_add_survives_unrelated_remove() {
+    let mut a = OrSet::new();
+    let mut b = OrSet::new();
+    a.add(&id("a"), "rust".to_string()).unwrap();
+    b.merge(&a);
+    a.remove(&"rust".to_string());
+    b.add(&id("b"), "rust".to_string()).unwrap();
+    a.merge(&b);
+    b.merge(&a);
+    assert!(a.contains(&"rust".to_string()));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn orset_remove_then_readd_duplicate_merge_and_change_reporting() {
+    let mut a = OrSet::new();
+    a.add(&id("a"), "rust".to_string()).unwrap();
+    assert!(a.remove(&"rust".to_string()));
+    assert!(!a.contains(&"rust".to_string()));
+    a.add(&id("a"), "rust".to_string()).unwrap();
+    assert!(a.contains(&"rust".to_string()));
+
+    let mut b = OrSet::new();
+    assert!(b.merge(&a));
+    assert!(!b.merge(&a));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn orset_serialization_round_trip_and_counter_overflow() {
+    let mut set = OrSet::new();
+    set.add(&id("a"), "rust".to_string()).unwrap();
+    let bytes = encode_crdt(&set).unwrap();
+    assert_eq!(
+        decode_crdt::<OrSet<String>>(&bytes, CrdtDecodeConfig::default()).unwrap(),
+        set
+    );
+
+    let json = br#"{"entries":{},"tombstones":[],"counters":{"a":18446744073709551615}}"#;
+    let mut overflow = decode_crdt::<OrSet<String>>(json, CrdtDecodeConfig::default()).unwrap();
+    assert!(matches!(
+        overflow.add(&id("a"), "x".to_string()),
+        Err(CrdtError::CounterOverflow)
+    ));
+}
+
+#[test]
+fn orset_three_replicas_converge() {
+    let mut a = OrSet::new();
+    let mut b = OrSet::new();
+    let mut c = OrSet::new();
+    a.add(&id("a"), "rust".to_string()).unwrap();
+    b.add(&id("b"), "pubnub".to_string()).unwrap();
+    c.add(&id("c"), "crdt".to_string()).unwrap();
+    let messages = [
+        c.clone(),
+        a.clone(),
+        c.clone(),
+        b.clone(),
+        a.clone(),
+        b.clone(),
+    ];
+    for message in &messages {
+        a.merge(message);
+    }
+    for message in messages.iter().rev() {
+        b.merge(message);
+    }
+    for message in [&messages[1], &messages[3], &messages[0], &messages[3]] {
+        c.merge(message);
+    }
+    assert_eq!(a, b);
+    assert_eq!(b, c);
+    assert_eq!(a.len(), 3);
+}
+
+#[test]
+fn ormap_empty_and_independent_key_insertions() {
+    let mut a: OrMap<String, PNCounter> = OrMap::new();
+    let mut b: OrMap<String, PNCounter> = OrMap::new();
+    assert!(a.is_empty());
+    let mut visits = PNCounter::new();
+    visits.increment(&id("a"), 2).unwrap();
+    a.insert(&id("a"), "visits".to_string(), visits).unwrap();
+    let mut errors = PNCounter::new();
+    errors.decrement(&id("b"), 1).unwrap();
+    b.insert(&id("b"), "errors".to_string(), errors).unwrap();
+    a.merge(&b);
+    assert_eq!(a.len(), 2);
+    assert!(a.contains_key(&"visits".to_string()));
+    assert!(a.contains_key(&"errors".to_string()));
+}
+
+#[test]
+fn ormap_concurrent_same_key_and_nested_counter_merges() {
+    let mut a: OrMap<String, PNCounter> = OrMap::new();
+    let mut b: OrMap<String, PNCounter> = OrMap::new();
+    let mut av = PNCounter::new();
+    av.increment(&id("a"), 3).unwrap();
+    let mut bv = PNCounter::new();
+    bv.decrement(&id("b"), 1).unwrap();
+    a.insert(&id("a"), "score".to_string(), av).unwrap();
+    b.insert(&id("b"), "score".to_string(), bv).unwrap();
+    a.merge(&b);
+    b.merge(&a);
+    assert_eq!(a, b);
+    assert_eq!(a.get(&"score".to_string()).unwrap().value().unwrap(), 2);
+}
+
+#[test]
+fn ormap_observed_remove_concurrent_update_remove_then_readd() {
+    let mut a: OrMap<String, PNCounter> = OrMap::new();
+    let mut b: OrMap<String, PNCounter> = OrMap::new();
+    let key = "score".to_string();
+    a.insert(&id("a"), key.clone(), PNCounter::new()).unwrap();
+    b.merge(&a);
+    a.remove(&key);
+    b.get_mut(&key).unwrap().increment(&id("b"), 5).unwrap();
+    a.merge(&b);
+    b.merge(&a);
+    assert!(!a.contains_key(&key));
+    assert_eq!(a, b);
+
+    let mut readd = PNCounter::new();
+    readd.increment(&id("a"), 1).unwrap();
+    a.insert(&id("a"), key.clone(), readd).unwrap();
+    b.merge(&a);
+    assert_eq!(b.get(&key).unwrap().value().unwrap(), 1);
+}
+
+#[test]
+fn ormap_nested_gcounter_and_lww_register_merge() {
+    let mut ga: OrMap<String, GCounter> = OrMap::new();
+    let mut gb: OrMap<String, GCounter> = OrMap::new();
+    let mut left = GCounter::new();
+    left.increment(&id("a"), 2).unwrap();
+    let mut right = GCounter::new();
+    right.increment(&id("b"), 3).unwrap();
+    ga.insert(&id("a"), "count".to_string(), left).unwrap();
+    gb.insert(&id("b"), "count".to_string(), right).unwrap();
+    ga.merge(&gb);
+    assert_eq!(ga.get(&"count".to_string()).unwrap().value().unwrap(), 5);
+
+    let mut ra = OrMap::new();
+    let mut rb = OrMap::new();
+    ra.insert(
+        &id("a"),
+        "name".to_string(),
+        LwwRegister::new("a".to_string(), 1, id("a")),
+    )
+    .unwrap();
+    rb.insert(
+        &id("b"),
+        "name".to_string(),
+        LwwRegister::new("b".to_string(), 1, id("b")),
+    )
+    .unwrap();
+    ra.merge(&rb);
+    assert_eq!(ra.get(&"name".to_string()).unwrap().value(), "b");
+}
+
+#[test]
+fn ormap_duplicate_merge_serialization_three_replica_convergence_and_overflow() {
+    let mut a: OrMap<String, PNCounter> = OrMap::new();
+    let mut b: OrMap<String, PNCounter> = OrMap::new();
+    let mut c: OrMap<String, PNCounter> = OrMap::new();
+    a.insert(&id("a"), "a".to_string(), PNCounter::new())
+        .unwrap();
+    b.insert(&id("b"), "b".to_string(), PNCounter::new())
+        .unwrap();
+    c.insert(&id("c"), "c".to_string(), PNCounter::new())
+        .unwrap();
+    let messages = [
+        c.clone(),
+        a.clone(),
+        c.clone(),
+        b.clone(),
+        a.clone(),
+        b.clone(),
+    ];
+    for message in &messages {
+        a.merge(message);
+    }
+    assert!(!a.merge(&messages[0]));
+    for message in messages.iter().rev() {
+        b.merge(message);
+    }
+    for message in [&messages[1], &messages[3], &messages[0], &messages[3]] {
+        c.merge(message);
+    }
+    assert_eq!(a, b);
+    assert_eq!(b, c);
+    let bytes = encode_crdt(&a).unwrap();
+    assert_eq!(
+        decode_crdt::<OrMap<String, PNCounter>>(&bytes, CrdtDecodeConfig::default()).unwrap(),
+        a
+    );
+
+    let json = br#"{"entries":{},"tombstones":[],"counters":{"a":18446744073709551615}}"#;
+    let mut overflow =
+        decode_crdt::<OrMap<String, PNCounter>>(json, CrdtDecodeConfig::default()).unwrap();
+    assert!(matches!(
+        overflow.insert(&id("a"), "x".to_string(), PNCounter::new()),
+        Err(CrdtError::CounterOverflow)
+    ));
+}
+
+#[test]
+fn crdt_envelope_round_trip_preserves_source_and_message_id() {
+    let envelope = CrdtEnvelope {
+        source: id("a"),
+        message_id: 42,
+        payload: CrdtPayload::FullState(GCounter::new()),
+    };
+    let bytes = encode_crdt_envelope(&envelope).unwrap();
+    let decoded = decode_crdt_envelope::<GCounter>(&bytes, CrdtDecodeConfig::default()).unwrap();
+    assert_eq!(decoded, envelope);
+    assert_eq!(decoded.source, id("a"));
+    assert_eq!(decoded.message_id, 42);
+}
+
+#[test]
+fn crdt_envelope_rejects_bounded_and_malformed_input() {
+    let envelope = CrdtEnvelope {
+        source: id("a"),
+        message_id: 1,
+        payload: CrdtPayload::FullState(GCounter::new()),
+    };
+    let bytes = encode_crdt_envelope(&envelope).unwrap();
+    assert!(matches!(
+        decode_crdt_envelope::<GCounter>(
+            &bytes,
+            CrdtDecodeConfig {
+                max_encoded_bytes: bytes.len() - 1
+            }
+        ),
+        Err(CrdtError::EncodedValueTooLarge { .. })
+    ));
+    assert!(matches!(
+        decode_crdt_envelope::<GCounter>(b"bad", CrdtDecodeConfig::default()),
+        Err(CrdtError::InvalidEnvelope(_))
+    ));
+    let mut corrupted = bytes.clone();
+    corrupted[12] = corrupted[12].wrapping_add(1);
+    assert!(decode_crdt_envelope::<GCounter>(&corrupted, CrdtDecodeConfig::default()).is_err());
+}
+
+#[cfg(feature = "zstd-compression")]
+#[test]
+fn crdt_envelope_compressed_round_trip_and_oversized_rejection() {
+    let mut state = OrSet::new();
+    for index in 0..128 {
+        state.add(&id("a"), format!("value-{index:03}")).unwrap();
+    }
+    let envelope = CrdtEnvelope {
+        source: id("a"),
+        message_id: 7,
+        payload: CrdtPayload::FullState(state),
+    };
+    let bytes = encode_crdt_envelope_with_config(
+        &envelope,
+        CrdtEncodeConfig {
+            compression: CrdtCompression::Zstd { level: 1 },
+        },
+    )
+    .unwrap();
+    let decoded =
+        decode_crdt_envelope::<OrSet<String>>(&bytes, CrdtDecodeConfig::default()).unwrap();
+    assert_eq!(decoded, envelope);
+    assert!(matches!(
+        decode_crdt_envelope::<OrSet<String>>(
+            &bytes,
+            CrdtDecodeConfig {
+                max_encoded_bytes: bytes.len()
+            }
+        ),
+        Err(CrdtError::Compression(_))
+    ));
+}
+
+#[cfg(feature = "zstd-compression")]
+#[test]
+fn crdt_envelope_rejects_malformed_compressed_input() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"DSC");
+    bytes.push(1);
+    bytes.push(1);
+    bytes.extend_from_slice(&4_u64.to_le_bytes());
+    bytes.extend_from_slice(b"nope");
+    assert!(matches!(
+        decode_crdt_envelope::<GCounter>(&bytes, CrdtDecodeConfig::default()),
+        Err(CrdtError::Compression(_))
+    ));
+}
+
+#[test]
+fn crdt_replica_envelope_workflow_and_convergence() {
+    let mut a = CrdtReplica::new(id("a"), GCounter::new());
+    let mut b = CrdtReplica::new(id("b"), GCounter::new());
+    a.state_mut().increment(&id("a"), 2).unwrap();
+    b.state_mut().increment(&id("b"), 3).unwrap();
+    let a1 = a.make_envelope().unwrap();
+    let a2 = a.make_envelope().unwrap();
+    assert_eq!(a1.message_id, 0);
+    assert_eq!(a2.message_id, 1);
+    let b1 = b.make_envelope().unwrap();
+    assert!(a.merge_envelope(&b1).unwrap());
+    assert!(!a.merge_envelope(&b1).unwrap());
+    assert!(b.merge_envelope(&a2).unwrap());
+    assert!(!a.merge_envelope(&a1).unwrap());
+    assert_eq!(a.state(), b.state());
+    assert_eq!(a.state().value().unwrap(), 5);
+}

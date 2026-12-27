@@ -189,3 +189,130 @@ fn lww_register_fault_style_three_replica_simulation_converges() {
     assert_eq!(middle, right);
     assert_eq!(left.value(), "c");
 }
+
+use delta_stream::crdt::{OrMap, OrSet};
+
+fn orset_from(prefix: &str, add_a: Vec<u8>, add_b: Vec<u8>, remove_seen: bool) -> OrSet<String> {
+    let mut set = OrSet::new();
+    for value in add_a {
+        set.add(&id(&format!("{prefix}-a")), format!("v{}", value % 8))
+            .unwrap();
+    }
+    if remove_seen {
+        set.remove(&"v0".to_string());
+    }
+    for value in add_b {
+        set.add(&id(&format!("{prefix}-b")), format!("v{}", value % 8))
+            .unwrap();
+    }
+    set
+}
+
+fn ormap_from(prefix: &str, values: Vec<(u8, u8)>, remove_seen: bool) -> OrMap<String, GCounter> {
+    let mut map = OrMap::new();
+    for (key, amount) in values {
+        let key = format!("k{}", key % 4);
+        if !map.contains_key(&key) {
+            map.insert(&id(&format!("{prefix}-m")), key.clone(), GCounter::new())
+                .unwrap();
+        }
+        map.get_mut(&key)
+            .unwrap()
+            .increment(&id(&format!("{prefix}-m")), u64::from(amount % 5))
+            .unwrap();
+    }
+    if remove_seen {
+        map.remove(&"k0".to_string());
+    }
+    map
+}
+
+proptest! {
+    #[test]
+    fn orset_merge_laws(
+        aa in prop::collection::vec(any::<u8>(), 0..8),
+        ab in prop::collection::vec(any::<u8>(), 0..8),
+        ba in prop::collection::vec(any::<u8>(), 0..8),
+        bb in prop::collection::vec(any::<u8>(), 0..8),
+        ca in prop::collection::vec(any::<u8>(), 0..8),
+        cb in prop::collection::vec(any::<u8>(), 0..8),
+        ar in any::<bool>(), br in any::<bool>(), cr in any::<bool>(),
+    ) {
+        let a = orset_from("a", aa, ab, ar);
+        let b = orset_from("b", ba, bb, br);
+        let c = orset_from("c", ca, cb, cr);
+        assert_commutative(a.clone(), b.clone());
+        assert_associative(a.clone(), b, c);
+        assert_idempotent(a);
+    }
+
+    #[test]
+    fn ormap_merge_laws(
+        a_ops in prop::collection::vec((any::<u8>(), any::<u8>()), 0..8),
+        b_ops in prop::collection::vec((any::<u8>(), any::<u8>()), 0..8),
+        c_ops in prop::collection::vec((any::<u8>(), any::<u8>()), 0..8),
+        ar in any::<bool>(), br in any::<bool>(), cr in any::<bool>(),
+    ) {
+        let a = ormap_from("a", a_ops, ar);
+        let b = ormap_from("b", b_ops, br);
+        let c = ormap_from("c", c_ops, cr);
+        assert_commutative(a.clone(), b.clone());
+        assert_associative(a.clone(), b, c);
+        assert_idempotent(a);
+    }
+}
+
+#[test]
+fn ormap_fault_style_partition_reconnect_converges() {
+    let mut a: OrMap<String, PNCounter> = OrMap::new();
+    let mut b: OrMap<String, PNCounter> = OrMap::new();
+    let mut c: OrMap<String, PNCounter> = OrMap::new();
+
+    a.insert(&id("a"), "apples".to_string(), PNCounter::new())
+        .unwrap();
+    b.insert(&id("b"), "bananas".to_string(), PNCounter::new())
+        .unwrap();
+    c.insert(&id("c"), "cherries".to_string(), PNCounter::new())
+        .unwrap();
+    a.get_mut(&"apples".to_string())
+        .unwrap()
+        .increment(&id("a"), 2)
+        .unwrap();
+    b.get_mut(&"bananas".to_string())
+        .unwrap()
+        .decrement(&id("b"), 1)
+        .unwrap();
+    c.get_mut(&"cherries".to_string())
+        .unwrap()
+        .increment(&id("c"), 3)
+        .unwrap();
+
+    let before_partition = [a.clone(), b.clone()];
+    for message in [
+        &before_partition[1],
+        &before_partition[0],
+        &before_partition[1],
+    ] {
+        a.merge(message);
+        b.merge(message);
+    }
+
+    c.get_mut(&"cherries".to_string())
+        .unwrap()
+        .increment(&id("c"), 4)
+        .unwrap();
+    let delayed = [c.clone(), a.clone(), b.clone(), c.clone(), b.clone()];
+    for message in &delayed {
+        a.merge(message);
+    }
+    for message in delayed.iter().rev() {
+        b.merge(message);
+    }
+    for message in [&delayed[1], &delayed[2], &delayed[0], &delayed[4]] {
+        c.merge(message);
+    }
+
+    assert_eq!(a, b);
+    assert_eq!(b, c);
+    assert_eq!(a.get(&"cherries".to_string()).unwrap().value().unwrap(), 7);
+}

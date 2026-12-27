@@ -192,6 +192,21 @@ name = "crdt"
 harness = false
 required-features = ["crdt"]
 
+[[example]]
+name = "crdt_orset"
+required-features = ["crdt"]
+
+[[example]]
+name = "crdt_ormap"
+required-features = ["crdt"]
+
+[[example]]
+name = "crdt_replica_exchange"
+required-features = ["crdt"]
+
+[[example]]
+name = "crdt_pubnub"
+required-features = ["crdt", "pubnub-transport"]
 # Examples requiring the DeltaState derive macro
 
 [[example]]
