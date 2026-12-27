@@ -145,6 +145,7 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn apply_packet(&mut self, packet: Packet) -> Result<ApplyResult, DeltaError> {
+        packet.validate_with_config(&DecodeConfig::default())?;
         if packet.schema_hash != agent_schema_hash() {
             return Err(DeltaError::SchemaMismatch {
                 expected: agent_schema_hash(),
@@ -360,6 +361,7 @@ impl<T: DeltaState> GenericDecoder<T> {
     }
 
     pub fn apply_packet(&mut self, packet: Packet) -> Result<GenericApplyResult<T>, DeltaError> {
+        packet.validate_with_config(&self.decode_config)?;
         if packet.schema_hash != T::schema_hash() {
             return Err(DeltaError::SchemaMismatch {
                 expected: T::schema_hash(),
@@ -432,6 +434,7 @@ impl<T: DeltaState> GenericDecoder<T> {
         if packet.schema_hash == T::schema_hash() {
             return self.apply_packet(packet);
         }
+        packet.validate_with_config(&self.decode_config)?;
         if packet.kind != PacketKind::Snapshot {
             return Ok(GenericApplyResult::NeedSnapshot {
                 local_sequence: self.sequence,

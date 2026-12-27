@@ -138,7 +138,7 @@ impl Packet {
     }
 
     /// Serializes this packet into the DeltaStream wire format.
-    ///
+    /// this Human writing no slop
     /// The returned bytes are transport-independent and include the packet header,
     /// payload length, and CRC32 payload checksum.
     pub fn to_bytes(&self) -> Result<Vec<u8>, DeltaError> {
@@ -159,19 +159,53 @@ impl Packet {
     }
 
     pub(crate) fn validate_wire(&self) -> Result<u32, DeltaError> {
-        if self.flags & !KNOWN_FLAGS != 0 {
-            return Err(DeltaError::InvalidPacket("unknown packet flags".into()));
-        }
+        Self::validate_metadata(self.kind, self.flags, self.sequence, self.base_sequence)?;
+
         if self.payload.len() > MAX_WIRE_PAYLOAD {
             return Err(DeltaError::PacketTooLarge {
-                limit: MAX_WIRE_PAYLOAD,
-                actual: self.payload.len(),
+                limit: HEADER_LEN + MAX_WIRE_PAYLOAD,
+                actual: self.encoded_len(),
             });
         }
+
         u32::try_from(self.payload.len())
             .map_err(|_| DeltaError::InvalidPacket("payload too large".into()))
     }
+    fn validate_metadata(
+        kind: PacketKind,
+        flags: u16,
+        sequence: u64,
+        base_sequence: u64,
+    ) -> Result<(), DeltaError> {
+        if flags & !KNOWN_FLAGS != 0 {
+            return Err(DeltaError::InvalidPacket("unknown packet flags".into()));
+        }
 
+        match kind {
+            PacketKind::Snapshot if base_sequence != 0 => Err(DeltaError::InvalidPacket(
+                "snapshot base sequence must be zero".into(),
+            )),
+            PacketKind::Delta if base_sequence >= sequence => Err(DeltaError::InvalidPacket(
+                "delta sequence must exceed base sequence".into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn validate_with_config(&self, config: &DecodeConfig) -> Result<(), DeltaError> {
+        self.validate_wire()?;
+
+        let actual = self.encoded_len();
+
+        if actual > config.max_packet_bytes {
+            return Err(DeltaError::PacketTooLarge {
+                limit: config.max_packet_bytes,
+                actual,
+            });
+        }
+
+        Ok(())
+    }
     /// Serializes this packet into the DeltaStream wire format.
     pub fn encode(&self) -> Result<Vec<u8>, DeltaError> {
         let payload_len = self.validate_wire()?;
@@ -195,20 +229,25 @@ impl Packet {
     }
 
     pub fn decode_with_config(bytes: &[u8], config: &DecodeConfig) -> Result<Self, DeltaError> {
-        if bytes.len() > config.max_packet_bytes {
+        let limit = config.max_packet_bytes.min(HEADER_LEN + MAX_WIRE_PAYLOAD);
+
+        if bytes.len() > limit {
             return Err(DeltaError::PacketTooLarge {
-                limit: config.max_packet_bytes,
+                limit,
                 actual: bytes.len(),
             });
         }
+
         if bytes.len() < HEADER_LEN {
             return Err(DeltaError::InvalidPacket(
                 "packet shorter than header".into(),
             ));
         }
+
         if bytes[0..2] != MAGIC {
             return Err(DeltaError::InvalidPacket("bad magic".into()));
         }
+
         let version = bytes[2];
         if !(MIN_WIRE_VERSION..=WIRE_VERSION).contains(&version) {
             return Err(DeltaError::ProtocolVersionRange {
@@ -217,6 +256,7 @@ impl Packet {
                 max_supported: WIRE_VERSION,
             });
         }
+
         let kind = match bytes[3] {
             1 => PacketKind::Snapshot,
             2 => PacketKind::Delta,
@@ -226,64 +266,76 @@ impl Packet {
                 )))
             }
         };
+
         let flags = u16::from_le_bytes(
             bytes[4..6]
                 .try_into()
                 .map_err(|_| DeltaError::InvalidPacket("truncated flags".into()))?,
         );
-        if flags & !KNOWN_FLAGS != 0 {
-            return Err(DeltaError::InvalidPacket("unknown packet flags".into()));
-        }
+
         let sequence = u64::from_le_bytes(
             bytes[6..14]
                 .try_into()
                 .map_err(|_| DeltaError::InvalidPacket("truncated sequence".into()))?,
         );
+
         let base_sequence = u64::from_le_bytes(
             bytes[14..22]
                 .try_into()
                 .map_err(|_| DeltaError::InvalidPacket("truncated base sequence".into()))?,
         );
+
+        Self::validate_metadata(kind, flags, sequence, base_sequence)?;
+
         let base_hash = u64::from_le_bytes(
             bytes[22..30]
                 .try_into()
                 .map_err(|_| DeltaError::InvalidPacket("truncated base hash".into()))?,
         );
+
         let schema_hash = u64::from_le_bytes(
             bytes[30..38]
                 .try_into()
                 .map_err(|_| DeltaError::InvalidPacket("truncated schema hash".into()))?,
         );
+
         let checksum = u32::from_le_bytes(
             bytes[38..42]
                 .try_into()
                 .map_err(|_| DeltaError::InvalidPacket("truncated checksum".into()))?,
         );
+
         let payload_len = u32::from_le_bytes(
             bytes[42..46]
                 .try_into()
                 .map_err(|_| DeltaError::InvalidPacket("truncated payload length".into()))?,
         ) as usize;
+
         let expected_len = HEADER_LEN
             .checked_add(payload_len)
             .ok_or_else(|| DeltaError::InvalidPacket("packet length arithmetic overflow".into()))?;
-        if payload_len > MAX_WIRE_PAYLOAD || expected_len > config.max_packet_bytes {
+
+        if expected_len > limit {
             return Err(DeltaError::PacketTooLarge {
-                limit: config.max_packet_bytes,
+                limit,
                 actual: expected_len,
             });
         }
+
         if bytes.len() != expected_len {
             return Err(DeltaError::InvalidPacket("payload length mismatch".into()));
         }
-        let payload = bytes[HEADER_LEN..].to_vec();
-        let actual = crc32fast::hash(&payload);
+
+        let payload = &bytes[HEADER_LEN..];
+        let actual = crc32fast::hash(payload);
+
         if actual != checksum {
             return Err(DeltaError::ChecksumMismatch {
                 expected: checksum,
                 actual,
             });
         }
+
         Ok(Self {
             kind,
             flags,
@@ -291,7 +343,7 @@ impl Packet {
             base_sequence,
             base_hash,
             schema_hash,
-            payload,
+            payload: payload.to_vec(),
         })
     }
 }

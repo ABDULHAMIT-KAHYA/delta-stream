@@ -147,3 +147,92 @@ fn v20_snapshot_schema_migration_is_explicit() {
         })
     );
 }
+#[test]
+fn generic_decoder_rejects_invalid_metadata_without_mutation() {
+    use delta_stream::{DeltaError, GenericDecoder, GenericEncoder};
+
+    let mut encoder = GenericEncoder::<DemoState>::default();
+    let mut decoder = GenericDecoder::<DemoState>::default();
+
+    let initial = DemoState {
+        x: 1,
+        label: "initial".into(),
+    };
+
+    let next = DemoState {
+        x: 2,
+        label: "updated".into(),
+    };
+
+    decoder
+        .apply_packet(encoder.encode(&initial).unwrap())
+        .unwrap();
+
+    let valid = encoder.force_snapshot(&next).unwrap();
+
+    let mut invalid = valid.clone();
+    invalid.base_sequence = 1;
+
+    assert!(matches!(
+        decoder.apply_packet(invalid),
+        Err(DeltaError::InvalidPacket(_))
+    ));
+
+    assert_eq!(decoder.sequence(), Some(1));
+    assert_eq!(decoder.state(), Some(&initial));
+
+    // Rejection must not poison the replay window.
+    decoder.apply_packet(valid).unwrap();
+
+    assert_eq!(decoder.sequence(), Some(2));
+    assert_eq!(decoder.state(), Some(&next));
+}
+
+#[test]
+fn schema_migration_rejects_invalid_metadata_without_mutation() {
+    use delta_stream::{DeltaError, DeltaState, GenericDecoder};
+
+    let old = OldSchema { value: 7 };
+    let bytes = serde_json::to_vec(&old).unwrap();
+
+    let valid = Packet::snapshot(
+        1,
+        delta_stream::sync::fnv1a64(&bytes),
+        OldSchema::schema_hash(),
+        bytes,
+    );
+
+    let mut migrations = delta_stream::MigrationRegistry::new();
+
+    migrations.register(
+        OldSchema::schema_hash(),
+        NewSchema::schema_hash(),
+        migrate_old_to_new,
+    );
+
+    let mut decoder = GenericDecoder::<NewSchema>::default();
+
+    let mut invalid = valid.clone();
+    invalid.flags = !delta_stream::packet::KNOWN_FLAGS;
+
+    assert!(matches!(
+        decoder.apply_packet_with_migrations(invalid, &migrations),
+        Err(DeltaError::InvalidPacket(_))
+    ));
+
+    assert_eq!(decoder.sequence(), None);
+    assert_eq!(decoder.state(), None);
+
+    decoder
+        .apply_packet_with_migrations(valid, &migrations)
+        .unwrap();
+
+    assert_eq!(decoder.sequence(), Some(1));
+    assert_eq!(
+        decoder.state(),
+        Some(&NewSchema {
+            value: 7,
+            label: "migrated".into(),
+        })
+    );
+}

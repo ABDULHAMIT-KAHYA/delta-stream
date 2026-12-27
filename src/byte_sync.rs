@@ -233,12 +233,7 @@ impl ByteStateDecoder {
     }
 
     pub fn apply(&mut self, packet: Packet) -> Result<ByteApplyResult, DeltaError> {
-        if packet.encoded_len() > self.decode_config.max_packet_bytes {
-            return Err(DeltaError::PacketTooLarge {
-                limit: self.decode_config.max_packet_bytes,
-                actual: packet.encoded_len(),
-            });
-        }
+        packet.validate_with_config(&self.decode_config)?;
         if packet.schema_hash != self.schema_hash {
             return Err(DeltaError::SchemaMismatch {
                 expected: self.schema_hash,
