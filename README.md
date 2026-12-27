@@ -6,10 +6,10 @@
 
 <p align="center">
   <a href="https://crates.io/crates/delta-stream">
-    <img src="https://img.shields.io/crates/v/delta-stream.svg" alt="crates.io version">
+    <strong>Crates.io v0.33.0</strong>
   </a>
   <a href="https://docs.rs/delta-stream">
-    <img src="https://docs.rs/delta-stream/badge.svg" alt="docs.rs">
+    <strong>API Documentation</strong>
   </a>
   <a href="https://github.com/ABDULHAMIT-KAHYA/delta-stream/actions/workflows/ci.yml">
     <img src="https://github.com/ABDULHAMIT-KAHYA/delta-stream/actions/workflows/ci.yml/badge.svg" alt="CI">
