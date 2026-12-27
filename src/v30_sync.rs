@@ -52,6 +52,7 @@ pub struct FastByteStateEncoder {
     sequence: u64,
     wire_version: u8,
     previous: Option<Vec<u8>>,
+    previous_hash: u64,
     schema_hash: u64,
     policy: V30Policy,
     advisor: StrategyAdvisor,
@@ -69,6 +70,7 @@ impl FastByteStateEncoder {
             sequence: 0,
             wire_version: DEFAULT_WIRE_VERSION,
             previous: None,
+            previous_hash: 0,
             schema_hash: fnv1a64(schema_name.as_bytes()),
             advisor: StrategyAdvisor::new(policy.selector),
             policy,
@@ -112,24 +114,22 @@ impl FastByteStateEncoder {
 
         let mut advisor = self.advisor.clone();
 
-        let snapshot = Packet::snapshot(
-            sequence,
-            fnv1a64(current),
-            self.schema_hash,
-            current.to_vec(),
-        );
+        let target_hash = fnv1a64(current);
+        let snapshot_bytes = Packet::header_len(self.wire_version) + current.len();
 
-        let target_hash = snapshot.base_hash;
+        let make_snapshot = || {
+            let snapshot =
+                Packet::snapshot(sequence, target_hash, self.schema_hash, current.to_vec());
 
-        let snapshot = if self.wire_version == 5 {
-            snapshot.with_target_hash(target_hash)
-        } else {
-            snapshot
+            if self.wire_version == 5 {
+                snapshot.with_target_hash(target_hash)
+            } else {
+                snapshot
+            }
         };
 
-        let snapshot_bytes = snapshot.encoded_len();
-
-        let mut best = snapshot;
+        let mut best: Option<Packet> = None;
+        let mut best_bytes = snapshot_bytes;
         let mut mode = V30EncodeMode::Snapshot;
         let mut considered = 1usize;
         let mut profile_out = None;
@@ -139,7 +139,7 @@ impl FastByteStateEncoder {
             profile_out = Some(profile);
 
             let shortlist = advisor.shortlist(profile);
-            let previous_hash = fnv1a64(previous);
+            let previous_hash = self.previous_hash;
 
             for kind in shortlist {
                 let candidate = smart_delta::encode_candidate(
@@ -169,30 +169,33 @@ impl FastByteStateEncoder {
 
                 considered += 1;
 
-                if delta.encoded_len() < best.encoded_len() {
-                    best = delta.clone();
-                    mode = V30EncodeMode::Delta(kind);
-                }
+                let mut selected = delta;
+                let mut selected_mode = V30EncodeMode::Delta(kind);
 
                 if self.policy.enable_zstd
-                    && advisor.should_compress(delta.payload.len(), self.policy.min_zstd_payload)
+                    && advisor.should_compress(selected.payload.len(), self.policy.min_zstd_payload)
                 {
-                    let compressed = delta.zstd_candidate(
+                    let compressed = selected.try_zstd_candidate(
                         self.policy.zstd_level,
                         self.policy.min_compression_savings,
                     )?;
 
                     considered += 1;
 
-                    let won = compressed.is_compressed()
-                        && compressed.encoded_len() < delta.encoded_len();
+                    advisor.observe_compression(compressed.is_some());
 
-                    advisor.observe_compression(won);
-
-                    if compressed.is_compressed() && compressed.encoded_len() < best.encoded_len() {
-                        best = compressed;
-                        mode = V30EncodeMode::DeltaZstd(kind);
+                    if let Some(compressed) = compressed {
+                        selected = compressed;
+                        selected_mode = V30EncodeMode::DeltaZstd(kind);
                     }
+                }
+
+                let selected_bytes = selected.encoded_len();
+
+                if selected_bytes < best_bytes {
+                    best_bytes = selected_bytes;
+                    best = Some(selected);
+                    mode = selected_mode;
                 }
             }
 
@@ -201,16 +204,22 @@ impl FastByteStateEncoder {
                 _ => advisor.observe_no_delta(),
             }
         } else if self.policy.enable_zstd && current.len() >= self.policy.min_zstd_payload {
-            let compressed =
-                best.zstd_candidate(self.policy.zstd_level, self.policy.min_compression_savings)?;
+            let snapshot = make_snapshot();
+
+            let compressed = snapshot
+                .try_zstd_candidate(self.policy.zstd_level, self.policy.min_compression_savings)?;
 
             considered += 1;
 
-            if compressed.is_compressed() && compressed.encoded_len() < best.encoded_len() {
-                best = compressed;
+            if let Some(compressed) = compressed {
+                best = Some(compressed);
                 mode = V30EncodeMode::SnapshotZstd;
+            } else {
+                best = Some(snapshot);
             }
         }
+
+        let best = best.unwrap_or_else(make_snapshot);
 
         best.validate_wire()?;
 
@@ -246,7 +255,17 @@ impl FastByteStateEncoder {
             self.metrics.compressed_packets += 1;
         }
 
-        self.previous = Some(current.to_vec());
+        match &mut self.previous {
+            Some(previous) => {
+                previous.clear();
+                previous.extend_from_slice(current);
+            }
+            None => {
+                self.previous = Some(current.to_vec());
+            }
+        }
+
+        self.previous_hash = target_hash;
 
         self.last_decision = Some(V30Decision {
             mode,

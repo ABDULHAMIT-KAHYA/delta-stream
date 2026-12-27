@@ -110,7 +110,7 @@ impl Packet {
         }
     }
 
-    fn header_len(version: u8) -> usize {
+    pub(crate) fn header_len(version: u8) -> usize {
         if version == 5 {
             V5_HEADER_LEN
         } else {
@@ -177,18 +177,38 @@ impl Packet {
     /// Return a zstd-compressed copy when it is materially smaller.
     /// The original packet is returned when compression does not pay for itself.
     pub fn zstd_candidate(&self, level: i32, min_savings: usize) -> Result<Self, DeltaError> {
-        if self.is_compressed() || self.payload.len() < 64 {
-            return Ok(self.clone());
+        match self.try_zstd_candidate(level, min_savings)? {
+            Some(packet) => Ok(packet),
+            None => Ok(self.clone()),
         }
+    }
+
+    pub(crate) fn try_zstd_candidate(
+        &self,
+        level: i32,
+        min_savings: usize,
+    ) -> Result<Option<Self>, DeltaError> {
+        if self.is_compressed() || self.payload.len() < 64 {
+            return Ok(None);
+        }
+
         let compressed = zstd::bulk::compress(&self.payload, level)
             .map_err(|e| DeltaError::Compression(e.to_string()))?;
+
         if compressed.len().saturating_add(min_savings) >= self.payload.len() {
-            return Ok(self.clone());
+            return Ok(None);
         }
-        let mut packet = self.clone();
-        packet.payload = compressed;
-        packet.flags |= FLAG_COMPRESSED_ZSTD;
-        Ok(packet)
+
+        Ok(Some(Self {
+            kind: self.kind,
+            flags: self.flags | FLAG_COMPRESSED_ZSTD,
+            sequence: self.sequence,
+            base_sequence: self.base_sequence,
+            base_hash: self.base_hash,
+            schema_hash: self.schema_hash,
+            payload: compressed,
+            target_hash: self.target_hash,
+        }))
     }
 
     pub fn logical_payload(&self) -> Result<Vec<u8>, DeltaError> {

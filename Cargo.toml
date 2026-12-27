@@ -169,10 +169,15 @@ harness = false
 [[bench]]
 name = "fast_encoder"
 harness = false
+
 [[bench]]
 name = "public_api"
 harness = false
 
+
+[[bench]]
+name = "serialization"
+harness = false
 
 [[example]]
 name = "crdt_counter"
