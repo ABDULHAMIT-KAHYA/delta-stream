@@ -18,15 +18,28 @@ impl ChangeProfile {
         let mut changed_bytes = previous.len().abs_diff(current.len());
         let mut changed_runs = 0usize;
         let mut in_run = false;
-        for i in 0..common {
-            let changed = previous[i] != current[i];
-            if changed {
-                changed_bytes += 1;
-                if !in_run {
-                    changed_runs += 1;
-                }
+        const BLOCK_SIZE: usize = 32;
+
+        let previous_common = &previous[..common];
+        let current_common = &current[..common];
+
+        for (a, b) in previous_common
+            .chunks(BLOCK_SIZE)
+            .zip(current_common.chunks(BLOCK_SIZE))
+        {
+            if a == b {
+                in_run = false;
+                continue;
             }
-            in_run = changed;
+
+            for (&old, &new) in a.iter().zip(b) {
+                let changed = old != new;
+
+                changed_bytes += changed as usize;
+                changed_runs += (changed && !in_run) as usize;
+
+                in_run = changed;
+            }
         }
         let mut prefix = 0usize;
         while prefix < common && previous[prefix] == current[prefix] {

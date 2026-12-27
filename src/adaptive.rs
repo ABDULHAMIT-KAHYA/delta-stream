@@ -1,4 +1,7 @@
-use crate::{error::DeltaError, packet::Packet};
+use crate::{
+    error::DeltaError,
+    packet::{Packet, MAX_LOGICAL_PAYLOAD},
+};
 
 /// Selects between raw and compressed snapshot or delta representations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +120,10 @@ impl AdaptivePolicy {
         snapshot: Packet,
         delta: Packet,
     ) -> Result<(Packet, EncodeDecision), DeltaError> {
+        if delta.payload.len() > MAX_LOGICAL_PAYLOAD {
+            return self.select_initial(snapshot);
+        }
+
         let snapshot_bytes = snapshot.encoded_len();
         let delta_bytes = delta.encoded_len();
 

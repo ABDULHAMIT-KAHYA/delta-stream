@@ -8,6 +8,8 @@
 //! # Quick start
 //!
 //! ```
+//! # #[cfg(feature = "derive")]
+//! # fn main() -> Result<(), delta_stream::DeltaError> {
 //! use delta_stream::{DeltaState, Publisher, Subscriber};
 //! use serde::{Deserialize, Serialize};
 //!
@@ -17,7 +19,6 @@
 //!     hp: u16,
 //! }
 //!
-//! # fn main() -> Result<(), delta_stream::DeltaError> {
 //! let mut publisher = Publisher::<GameState>::new();
 //! let mut subscriber = Subscriber::<GameState>::new();
 //!
@@ -27,6 +28,8 @@
 //! assert_eq!(subscriber.state().map(|state| state.hp), Some(100));
 //! # Ok(())
 //! # }
+//! # #[cfg(not(feature = "derive"))]
+//! # fn main() {}
 //! ```
 //!
 //! # Synchronization flow
@@ -51,6 +54,8 @@
 extern crate self as delta_stream;
 
 pub mod api;
+pub mod codec;
+pub mod codec_sync;
 #[cfg(feature = "crdt")]
 pub mod crdt;
 pub mod error;
@@ -124,9 +129,21 @@ pub mod validation;
 pub mod ws_broker;
 
 pub use api::{Publisher, PublisherBuilder, StatePublisher, StateSubscriber, Subscriber};
+
+#[cfg(feature = "codec-cbor")]
+pub use codec::CborCodec;
+
+#[cfg(feature = "codec-msgpack")]
+pub use codec::MessagePackCodec;
+
+pub use codec::{JsonCodec, StateCodec};
+
+pub use codec_sync::{CodecApplyResult, CodecPublisher, CodecPublisherBuilder, CodecSubscriber};
+
 pub use error::DeltaError;
 pub use packet::{
-    DecodeConfig, Packet, PacketKind, MAX_LOGICAL_PAYLOAD, MAX_WIRE_PAYLOAD, WIRE_VERSION,
+    DecodeConfig, Packet, PacketKind, DEFAULT_WIRE_VERSION, MAX_LOGICAL_PAYLOAD, MAX_WIRE_PAYLOAD,
+    MIN_WIRE_VERSION, WIRE_VERSION,
 };
 pub use partial_repair::{ChunkManifest, ChunkPatch, PartialRepair};
 pub use runtime::{backpressure_decision, BackpressureDecision, RuntimeLimits, RuntimeMetrics};

@@ -7,6 +7,10 @@ pub enum DeltaError {
     InvalidPacket(String),
     Io(std::io::Error),
     Json(serde_json::Error),
+    Codec {
+        codec: &'static str,
+        message: String,
+    },
     Compression(String),
     Transport(String),
     ResourceLimit(&'static str),
@@ -21,6 +25,10 @@ pub enum DeltaError {
     ChecksumMismatch {
         expected: u32,
         actual: u32,
+    },
+    TargetHashMismatch {
+        expected: u64,
+        actual: u64,
     },
     ProtocolVersion {
         received: u8,
@@ -44,6 +52,9 @@ pub enum DeltaError {
 impl Display for DeltaError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Codec { codec, message } => {
+                write!(f, "codec error ({codec}): {message}")
+            }
             Self::InvalidState(msg) => write!(f, "invalid state: {msg}"),
             Self::InvalidPacket(msg) => write!(f, "invalid packet: {msg}"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
@@ -74,6 +85,12 @@ impl Display for DeltaError {
                     "checksum mismatch: expected {expected:#010x}, got {actual:#010x}"
                 )
             }
+            Self::TargetHashMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "target state hash mismatch: expected {expected:#018x}, got {actual:#018x}"
+                )
+            }
             Self::ProtocolVersion {
                 received,
                 supported,
@@ -88,7 +105,10 @@ impl Display for DeltaError {
                 min_supported,
                 max_supported,
             } => {
-                write!(f, "unsupported protocol version {received}; supported range is {min_supported}..={max_supported}")
+                write!(
+                    f,
+                    "unsupported protocol version {received}; supported range is {min_supported}..={max_supported}"
+                )
             }
             Self::SchemaMismatch { expected, received } => {
                 write!(
@@ -107,11 +127,13 @@ impl Display for DeltaError {
 }
 
 impl std::error::Error for DeltaError {}
+
 impl From<std::io::Error> for DeltaError {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
     }
 }
+
 impl From<serde_json::Error> for DeltaError {
     fn from(value: serde_json::Error) -> Self {
         Self::Json(value)

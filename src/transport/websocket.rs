@@ -104,7 +104,9 @@ fn hex_decode(value: &str) -> Result<Vec<u8>, String> {
     }
     value
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| Ok((nib(pair[0])? << 4) | nib(pair[1])?))
         .collect()
 }

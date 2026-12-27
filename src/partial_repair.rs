@@ -1,4 +1,4 @@
-use crate::{error::DeltaError, sync::fnv1a64};
+use crate::{error::DeltaError, packet::MAX_LOGICAL_PAYLOAD, sync::fnv1a64};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkManifest {
@@ -72,7 +72,25 @@ impl PartialRepair {
     }
 
     pub fn apply(&self, base: &[u8]) -> Result<Vec<u8>, DeltaError> {
-        let mut out = base.to_vec();
+        self.apply_with_limit(base, MAX_LOGICAL_PAYLOAD)
+    }
+
+    /// Applies repair with an explicit maximum reconstructed state size.
+    pub fn apply_with_limit(
+        &self,
+        base: &[u8],
+        max_state_bytes: usize,
+    ) -> Result<Vec<u8>, DeltaError> {
+        if self.chunk_size == 0 {
+            return Err(DeltaError::InvalidPacket("zero chunk size".into()));
+        }
+        if base.len() > max_state_bytes || self.target_len > max_state_bytes {
+            return Err(DeltaError::ResourceLimit("partial repair state size"));
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.target_len)
+            .map_err(|_| DeltaError::ResourceLimit("partial repair allocation"))?;
+        out.extend_from_slice(&base[..base.len().min(self.target_len)]);
         out.resize(self.target_len, 0);
         for patch in &self.patches {
             let start = patch

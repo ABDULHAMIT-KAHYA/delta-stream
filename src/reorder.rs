@@ -45,6 +45,7 @@ impl ReorderDecoder {
     }
 
     pub fn apply(&mut self, packet: Packet) -> Result<ReorderApplyResult, DeltaError> {
+        packet.validate_with_config(&crate::packet::DecodeConfig::default())?;
         if packet.kind == PacketKind::Delta {
             if let Some(local) = self.decoder.sequence() {
                 if packet.base_sequence > local {
