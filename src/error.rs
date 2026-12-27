@@ -7,6 +7,10 @@ pub enum DeltaError {
     InvalidPacket(String),
     Io(std::io::Error),
     Json(serde_json::Error),
+    Codec {
+        codec: &'static str,
+        message: String,
+    },
     Compression(String),
     Transport(String),
     ResourceLimit(&'static str),
@@ -48,6 +52,9 @@ pub enum DeltaError {
 impl Display for DeltaError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Codec { codec, message } => {
+                write!(f, "codec error ({codec}): {message}")
+            }
             Self::InvalidState(msg) => write!(f, "invalid state: {msg}"),
             Self::InvalidPacket(msg) => write!(f, "invalid packet: {msg}"),
             Self::Io(err) => write!(f, "I/O error: {err}"),

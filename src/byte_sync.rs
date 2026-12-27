@@ -253,6 +253,21 @@ pub enum ByteApplyResult {
     },
 }
 
+/// Internal result of a validated state transformation.
+pub(crate) enum TransformedApplyResult<T> {
+    Applied {
+        sequence: u64,
+        state: T,
+    },
+    NeedRecovery {
+        local_sequence: Option<u64>,
+        required_sequence: u64,
+    },
+    Duplicate {
+        sequence: u64,
+    },
+}
+
 #[derive(Debug)]
 pub struct ByteStateDecoder {
     sequence: Option<u64>,
@@ -277,6 +292,33 @@ impl ByteStateDecoder {
     }
 
     pub fn apply(&mut self, packet: Packet) -> Result<ByteApplyResult, DeltaError> {
+        match self.apply_transformed(packet, |bytes| Ok(bytes.to_vec()))? {
+            TransformedApplyResult::Applied { sequence, state } => {
+                Ok(ByteApplyResult::Applied { sequence, state })
+            }
+            TransformedApplyResult::NeedRecovery {
+                local_sequence,
+                required_sequence,
+            } => Ok(ByteApplyResult::NeedRecovery {
+                local_sequence,
+                required_sequence,
+            }),
+            TransformedApplyResult::Duplicate { sequence } => {
+                Ok(ByteApplyResult::Duplicate { sequence })
+            }
+        }
+    }
+
+    /// Validates and transforms candidate bytes before committing state.
+    /// A failed transformation leaves the decoder unchanged.
+    pub(crate) fn apply_transformed<T, F>(
+        &mut self,
+        packet: Packet,
+        transform: F,
+    ) -> Result<TransformedApplyResult<T>, DeltaError>
+    where
+        F: FnOnce(&[u8]) -> Result<T, DeltaError>,
+    {
         packet.validate_with_config(&self.decode_config)?;
         if packet.schema_hash != self.schema_hash {
             return Err(DeltaError::SchemaMismatch {
@@ -285,7 +327,7 @@ impl ByteStateDecoder {
             });
         }
         if self.sequence.is_some_and(|seq| packet.sequence <= seq) {
-            return Ok(ByteApplyResult::Duplicate {
+            return Ok(TransformedApplyResult::Duplicate {
                 sequence: packet.sequence,
             });
         }
@@ -299,7 +341,7 @@ impl ByteStateDecoder {
             }
             PacketKind::Delta => {
                 if self.sequence != Some(packet.base_sequence) {
-                    return Ok(ByteApplyResult::NeedRecovery {
+                    return Ok(TransformedApplyResult::NeedRecovery {
                         local_sequence: self.sequence,
                         required_sequence: packet.base_sequence,
                     });
@@ -309,7 +351,7 @@ impl ByteStateDecoder {
                     .as_ref()
                     .ok_or(DeltaError::InvalidState("byte decoder has no base state"))?;
                 if fnv1a64(base) != packet.base_hash {
-                    return Ok(ByteApplyResult::NeedRecovery {
+                    return Ok(TransformedApplyResult::NeedRecovery {
                         local_sequence: self.sequence,
                         required_sequence: packet.base_sequence,
                     });
@@ -325,11 +367,13 @@ impl ByteStateDecoder {
             packet.verify_target_hash(fnv1a64(&next))?;
         }
 
+        // Complete all fallible transformation work before commit.
+        let transformed = transform(&next)?;
+        self.state = Some(next);
         self.sequence = Some(packet.sequence);
-        self.state = Some(next.clone());
-        Ok(ByteApplyResult::Applied {
+        Ok(TransformedApplyResult::Applied {
             sequence: packet.sequence,
-            state: next,
+            state: transformed,
         })
     }
 
@@ -342,5 +386,166 @@ impl ByteStateDecoder {
     pub fn reset(&mut self) {
         self.sequence = None;
         self.state = None;
+    }
+}
+#[cfg(test)]
+mod transactional_tests {
+    use super::*;
+
+    const SCHEMA: &str = "transactional-test/v1";
+
+    fn snapshot(sequence: u64, bytes: &[u8]) -> Packet {
+        let hash = fnv1a64(bytes);
+
+        Packet::snapshot(sequence, hash, fnv1a64(SCHEMA.as_bytes()), bytes.to_vec())
+            .with_target_hash(hash)
+    }
+
+    #[test]
+    fn failed_initial_transformation_preserves_empty_state() {
+        let mut decoder = ByteStateDecoder::new(SCHEMA);
+
+        let result = decoder.apply_transformed(snapshot(1, b"invalid"), |bytes| {
+            Ok(serde_json::from_slice::<u64>(bytes)?)
+        });
+
+        assert!(result.is_err());
+        assert_eq!(decoder.sequence(), None);
+        assert_eq!(decoder.state(), None);
+    }
+
+    #[test]
+    fn failed_transformation_preserves_previous_state() {
+        let mut decoder = ByteStateDecoder::new(SCHEMA);
+
+        decoder.apply(snapshot(1, b"42")).unwrap();
+
+        let result = decoder.apply_transformed(snapshot(2, b"invalid"), |bytes| {
+            Ok(serde_json::from_slice::<u64>(bytes)?)
+        });
+
+        assert!(result.is_err());
+        assert_eq!(decoder.sequence(), Some(1));
+        assert_eq!(decoder.state(), Some(b"42".as_slice()));
+    }
+
+    #[test]
+    fn valid_retry_succeeds_after_failed_transformation() {
+        let mut decoder = ByteStateDecoder::new(SCHEMA);
+
+        decoder.apply(snapshot(1, b"42")).unwrap();
+
+        let packet = snapshot(2, b"84");
+
+        let failed = decoder.apply_transformed(packet.clone(), |_| -> Result<u64, DeltaError> {
+            Err(DeltaError::InvalidState("transformation rejected"))
+        });
+
+        assert!(failed.is_err());
+        assert_eq!(decoder.sequence(), Some(1));
+        assert_eq!(decoder.state(), Some(b"42".as_slice()));
+
+        let result = decoder
+            .apply_transformed(packet, |bytes| Ok(serde_json::from_slice::<u64>(bytes)?))
+            .unwrap();
+
+        assert!(matches!(
+            result,
+            TransformedApplyResult::Applied {
+                sequence: 2,
+                state: 84,
+            }
+        ));
+
+        assert_eq!(decoder.sequence(), Some(2));
+        assert_eq!(decoder.state(), Some(b"84".as_slice()));
+    }
+
+    #[test]
+    fn duplicate_does_not_invoke_transformation() {
+        let mut decoder = ByteStateDecoder::new(SCHEMA);
+        let packet = snapshot(1, b"42");
+
+        decoder.apply(packet.clone()).unwrap();
+
+        let result = decoder
+            .apply_transformed(packet, |_| -> Result<(), DeltaError> {
+                panic!("duplicate invoked transformation");
+            })
+            .unwrap();
+
+        assert!(matches!(
+            result,
+            TransformedApplyResult::Duplicate { sequence: 1 }
+        ));
+
+        assert_eq!(decoder.sequence(), Some(1));
+        assert_eq!(decoder.state(), Some(b"42".as_slice()));
+    }
+
+    #[test]
+    fn recovery_does_not_invoke_transformation() {
+        let mut decoder = ByteStateDecoder::new(SCHEMA);
+
+        let packet = Packet::delta(2, 1, fnv1a64(b"42"), fnv1a64(SCHEMA.as_bytes()), vec![0])
+            .with_target_hash(fnv1a64(b"84"));
+
+        let result = decoder
+            .apply_transformed(packet, |_| -> Result<(), DeltaError> {
+                panic!("recovery invoked transformation");
+            })
+            .unwrap();
+
+        assert!(matches!(
+            result,
+            TransformedApplyResult::NeedRecovery {
+                local_sequence: None,
+                required_sequence: 1,
+            }
+        ));
+
+        assert_eq!(decoder.sequence(), None);
+        assert_eq!(decoder.state(), None);
+    }
+
+    #[test]
+    fn invalid_delta_target_does_not_invoke_transformation() {
+        let policy = V25Policy {
+            enable_zstd: false,
+            ..V25Policy::default()
+        };
+
+        let mut encoder = ByteStateEncoder::with_policy(SCHEMA, policy)
+            .with_wire_version(5)
+            .unwrap();
+
+        let mut decoder = ByteStateDecoder::new(SCHEMA);
+
+        let first = vec![b'a'; 4096];
+        let mut second = first.clone();
+        second[2048] = b'b';
+
+        decoder.apply(encoder.encode(&first).unwrap()).unwrap();
+
+        let valid = encoder.encode(&second).unwrap();
+
+        assert_eq!(valid.kind, PacketKind::Delta);
+
+        let mut invalid = valid.clone();
+        invalid.target_hash = Some(fnv1a64(&second) ^ 1);
+
+        let result = decoder.apply_transformed(invalid, |_| -> Result<(), DeltaError> {
+            panic!("invalid target invoked transformation");
+        });
+
+        assert!(matches!(result, Err(DeltaError::TargetHashMismatch { .. })));
+
+        assert_eq!(decoder.sequence(), Some(1));
+        assert_eq!(decoder.state(), Some(first.as_slice()));
+
+        decoder.apply(valid).unwrap();
+
+        assert_eq!(decoder.sequence(), Some(2));
+        assert_eq!(decoder.state(), Some(second.as_slice()));
     }
 }

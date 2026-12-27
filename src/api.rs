@@ -26,9 +26,13 @@ use crate::{
 /// use delta_stream::{DeltaState, Publisher};
 /// use serde::{Deserialize, Serialize};
 ///
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DeltaState)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// struct State {
 ///     progress: u8,
+/// }
+///
+/// impl DeltaState for State {
+///     const SCHEMA_NAME: &'static str = "State";
 /// }
 ///
 /// # fn main() -> Result<(), delta_stream::DeltaError> {

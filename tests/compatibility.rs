@@ -17,9 +17,14 @@ fn v20_recovery_snapshot_does_not_advance_shared_sequence() {
 
 #[test]
 fn v20_four_way_policy_can_choose_compressed_snapshot() {
-    let policy = AdaptivePolicy::default();
+    let policy = AdaptivePolicy {
+        enable_zstd: true,
+        ..AdaptivePolicy::default()
+    };
+
     let packet = Packet::snapshot(1, 1, 1, vec![0; 128 * 1024]);
     let (_, decision) = policy.select_initial(packet).unwrap();
+
     assert_eq!(decision.mode, EncodeMode::SnapshotZstd);
 }
 
@@ -68,10 +73,14 @@ fn v20_multiclient_converges() {
     assert!(report.all_converged());
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, delta_stream::DeltaState)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct DemoState {
     x: u64,
     label: String,
+}
+
+impl delta_stream::DeltaState for DemoState {
+    const SCHEMA_NAME: &'static str = "DemoState";
 }
 
 #[test]

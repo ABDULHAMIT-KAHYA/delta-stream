@@ -2,7 +2,7 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use delta_stream::{DeltaState, Packet, Publisher, Subscriber};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DeltaState)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct BenchState {
     id: u64,
     x: i32,
@@ -10,6 +10,10 @@ struct BenchState {
     health: u16,
     stable: String,
     changed: Vec<u64>,
+}
+
+impl DeltaState for BenchState {
+    const SCHEMA_NAME: &'static str = "BenchState";
 }
 
 fn make_state(size: usize, seed: u64) -> BenchState {
