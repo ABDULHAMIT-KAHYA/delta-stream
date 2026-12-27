@@ -295,9 +295,12 @@ fn crdt_decode_rejects_oversized_input() {
 }
 
 use delta_stream::crdt::{
-    decode_crdt_envelope, encode_crdt_envelope, encode_crdt_envelope_with_config, CrdtCompression,
-    CrdtEncodeConfig, CrdtEnvelope, CrdtPayload, CrdtReplica, Dot, OrMap, OrSet,
+    decode_crdt_envelope, encode_crdt_envelope, CrdtEnvelope, CrdtPayload, CrdtReplica, Dot, OrMap,
+    OrSet,
 };
+
+#[cfg(feature = "zstd-compression")]
+use delta_stream::crdt::{encode_crdt_envelope_with_config, CrdtCompression, CrdtEncodeConfig};
 
 #[test]
 fn dot_has_deterministic_order_and_identity() {

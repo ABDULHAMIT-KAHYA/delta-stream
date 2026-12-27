@@ -1,6 +1,6 @@
 [package]
 name = "delta-stream"
-version = "0.33.0"
+version = "0.33.1"
 edition = "2021"
 description = "State-aware delta synchronization and recovery for realtime Rust applications"
 documentation = "https://docs.rs/delta-stream"

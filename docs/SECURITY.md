@@ -2,7 +2,7 @@
 
 ## Status
 
-DeltaStream 0.33.0 is a public-preview library. No independent professional
+DeltaStream 0.33.1 is a public-preview library. No independent professional
 security audit is claimed. It must not be treated as a cryptographic
 security boundary.
 

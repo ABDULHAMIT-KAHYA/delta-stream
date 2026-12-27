@@ -1,6 +1,6 @@
 # DeltaStream Compatibility
 
-This document describes the compatibility behavior of the 0.33.0 release. It is based on the implementation in this
+This document describes the compatibility behavior of the 0.33.1 release. It is based on the implementation in this
 repository, not on a long-term 1.0 stability promise.
 
 ## Crate API

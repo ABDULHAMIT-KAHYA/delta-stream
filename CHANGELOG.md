@@ -2,6 +2,23 @@
 
 All notable changes to DeltaStream are documented in this file.
 
+## [0.33.1] - 2026-12-27
+
+### Documentation
+
+- Expanded crate-level API documentation.
+- Added tested typed codec and CRDT replication examples.
+- Documented wire compatibility, integrity, recovery, runtime limits, and Cargo features.
+- Improved README presentation and documentation navigation.
+
+### Fixed
+
+- Removed feature-specific compiler warnings in CRDT envelope encoding.
+- Corrected conditional compression imports in CRDT tests and benchmarks.
+
+No intended changes to public API signatures, wire formats, or synchronization behavior.
+
+
 ## [0.33.0] - 2026-12-27
 
 ### Added

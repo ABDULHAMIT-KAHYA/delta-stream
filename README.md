@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://crates.io/crates/delta-stream">
-    <img src="assets/badges/crates.svg" alt="crates.io v0.33.0">
+    <img src="assets/badges/crates.svg" alt="crates.io v0.33.1">
   </a>
   <a href="https://docs.rs/delta-stream">
     <img src="assets/badges/docs.svg" alt="API Documentation">
@@ -29,7 +29,7 @@ It works above TCP, WebSocket, PubNub, MQTT, NATS, IPC, files, or any custom tra
 
 DeltaStream also provides an optional state-based CRDT layer for multi-writer replication and conflict resolution.
 
-> **Release:** `0.33.0`
+> **Release:** `0.33.1`
 > **Status:** Public preview
 
 ## Why DeltaStream?
@@ -56,7 +56,7 @@ DeltaStream operates at the application-state synchronization layer. It compleme
 
 ```toml
 [dependencies]
-delta-stream = "0.33.0"
+delta-stream = "0.33.1"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -64,14 +64,14 @@ For optional transport and codec support:
 
 ```toml
 [dependencies]
-delta-stream = { version = "0.33.0", features = ["full"] }
+delta-stream = { version = "0.33.1", features = ["full"] }
 ```
 
 For multi-writer CRDT replication:
 
 ```toml
 [dependencies]
-delta-stream = { version = "0.33.0", features = ["crdt"] }
+delta-stream = { version = "0.33.1", features = ["crdt"] }
 ```
 
 ## Quick Start
@@ -217,19 +217,19 @@ Optional codec features provide additional serialization formats:
 Enable CBOR support:
 
 ```toml
-delta-stream = { version = "0.33.0", features = ["codec-cbor"] }
+delta-stream = { version = "0.33.1", features = ["codec-cbor"] }
 ```
 
 Enable MessagePack support:
 
 ```toml
-delta-stream = { version = "0.33.0", features = ["codec-msgpack"] }
+delta-stream = { version = "0.33.1", features = ["codec-msgpack"] }
 ```
 
 Enable both optional codecs:
 
 ```toml
-delta-stream = { version = "0.33.0", features = ["all-codecs"] }
+delta-stream = { version = "0.33.1", features = ["all-codecs"] }
 ```
 
 Serialization codecs and the DeltaStream packet envelope serve different purposes. Codec selection determines how supported data is serialized, while the packet envelope carries synchronization and integrity metadata.
@@ -268,7 +268,7 @@ See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Compatibility
 
-DeltaStream 0.33.0 supports wire versions 2 through 5.
+DeltaStream 0.33.1 supports wire versions 2 through 5.
 
 | Wire version | Integrity coverage |
 | --- | --- |
@@ -327,7 +327,7 @@ Enable CRDT support:
 
 ```toml
 [dependencies]
-delta-stream = { version = "0.33.0", features = ["crdt"] }
+delta-stream = { version = "0.33.1", features = ["crdt"] }
 ```
 
 ### Supported CRDT types
@@ -414,7 +414,7 @@ Transport features remain optional, so the core crate does not require an async 
 To enable every available capability, including CRDT:
 
 ```toml
-delta-stream = { version = "0.33.0", features = ["full", "crdt"] }
+delta-stream = { version = "0.33.1", features = ["full", "crdt"] }
 ```
 
 ## Examples

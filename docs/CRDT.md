@@ -1,11 +1,11 @@
 # Optional CRDT Support
 
-DeltaStream 0.33.0 supports two independent synchronization models. CRDT
+DeltaStream 0.33.1 supports two independent synchronization models. CRDT
 replication is disabled by default and enabled explicitly:
 
 ```toml
 [dependencies]
-delta-stream = { version = "0.33.0", features = ["crdt"] }
+delta-stream = { version = "0.33.1", features = ["crdt"] }
 ```
 
 The `full` feature does not enable `crdt`; use both flags if needed.

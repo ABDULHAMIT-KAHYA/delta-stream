@@ -1,4 +1,4 @@
-# DeltaStream protocol notes (0.33.0)
+# DeltaStream protocol notes (0.33.1)
 
 DeltaStream supports authoritative snapshot and delta packets using wire
 versions 2 through 5. The V25 and V30 byte-state engines remain available;

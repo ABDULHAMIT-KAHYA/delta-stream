@@ -1,6 +1,6 @@
 # Pluggable Serialization
 
-In DeltaStream 0.33.0, explicit serialization codecs operate independently
+In DeltaStream 0.33.1, explicit serialization codecs operate independently
 of its state synchronization engine.
 
 Application state is serialized into bytes before adaptive snapshot
@@ -21,7 +21,7 @@ Enable all optional codecs with `all-codecs`. The `full` feature also enables th
 
 ```toml
 [dependencies]
-delta-stream = { version = "0.33.0", features = ["codec-cbor"] }
+delta-stream = { version = "0.33.1", features = ["codec-cbor"] }
 serde = { version = "1", features = ["derive"] }
 ```
 

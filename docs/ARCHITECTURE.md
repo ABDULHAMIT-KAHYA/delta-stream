@@ -1,4 +1,4 @@
-# DeltaStream architecture (0.33.0)
+# DeltaStream architecture (0.33.1)
 
 The current library retains the V25 and V30 byte-state engines and adds
 versioned integrity, typed codecs, and optional independent CRDT replication.

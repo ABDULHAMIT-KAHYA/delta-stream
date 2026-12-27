@@ -1,6 +1,6 @@
 # DeltaStream release checklist
 
-Current release candidate: `delta-stream 0.33.0`, with
+Current release candidate: `delta-stream 0.33.1`, with
 `delta-stream-derive 0.31.0` as its versioned optional dependency.
 
 ## 1. Prepare the release
@@ -83,11 +83,11 @@ cargo publish -p delta-stream
 ```
 
 Once publication succeeds and the version resolves from crates.io, tag the
-exact release commit (for 0.33.0):
+exact release commit (for 0.33.1):
 
 ```powershell
-git tag -a v0.33.0 -m "DeltaStream v0.33.0"
-git push origin v0.33.0
+git tag -a v0.33.1 -m "DeltaStream v0.33.1"
+git push origin v0.33.1
 ```
 
 Create the GitHub release from that tag using the appropriate changelog

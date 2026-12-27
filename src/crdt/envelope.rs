@@ -63,14 +63,14 @@ pub fn encode_crdt_envelope_with_config<T: Serialize>(
     envelope: &CrdtEnvelope<T>,
     config: CrdtEncodeConfig,
 ) -> Result<Vec<u8>, CrdtError> {
-    let mut payload = serde_json::to_vec(envelope).map_err(CrdtError::Serialization)?;
-    let compression = match config.compression {
-        CrdtCompression::None => COMPRESSION_NONE,
+    let payload = serde_json::to_vec(envelope).map_err(CrdtError::Serialization)?;
+    let (compression, payload) = match config.compression {
+        CrdtCompression::None => (COMPRESSION_NONE, payload),
         #[cfg(feature = "zstd-compression")]
         CrdtCompression::Zstd { level } => {
-            payload = zstd::bulk::compress(&payload, level)
+            let compressed = zstd::bulk::compress(&payload, level)
                 .map_err(|e| CrdtError::Compression(e.to_string()))?;
-            COMPRESSION_ZSTD
+            (COMPRESSION_ZSTD, compressed)
         }
     };
     encode_wire_payload(compression, payload)

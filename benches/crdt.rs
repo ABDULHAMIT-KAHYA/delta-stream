@@ -2,10 +2,12 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use delta_stream::crdt::{
-    decode_crdt_envelope, encode_crdt_envelope, encode_crdt_envelope_with_config, Crdt,
-    CrdtCompression, CrdtDecodeConfig, CrdtEncodeConfig, CrdtEnvelope, CrdtPayload, GCounter,
-    LwwRegister, OrMap, OrSet, PNCounter, ReplicaId,
+    decode_crdt_envelope, encode_crdt_envelope, Crdt, CrdtDecodeConfig, CrdtEnvelope, CrdtPayload,
+    GCounter, LwwRegister, OrMap, OrSet, PNCounter, ReplicaId,
 };
+
+#[cfg(feature = "zstd-compression")]
+use delta_stream::crdt::{encode_crdt_envelope_with_config, CrdtCompression, CrdtEncodeConfig};
 
 fn id(index: usize) -> ReplicaId {
     ReplicaId::new(format!("replica-{index:03}")).unwrap()
