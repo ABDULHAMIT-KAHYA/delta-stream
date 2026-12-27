@@ -1,11 +1,10 @@
 [package]
 name = "delta-stream"
-version = "0.32.0"
+version = "0.33.0"
 edition = "2021"
 description = "State-aware delta synchronization and recovery for realtime Rust applications"
 documentation = "https://docs.rs/delta-stream"
 repository = "https://github.com/ABDULHAMIT-KAHYA/delta-stream"
-homepage = "https://github.com/ABDULHAMIT-KAHYA/delta-stream"
 license = "MIT"
 readme = "README.md"
 keywords = ["realtime", "delta", "pubnub", "sync", "compression"]
