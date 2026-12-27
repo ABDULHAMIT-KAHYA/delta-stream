@@ -4,6 +4,11 @@
 
 ### Added
 
+- Optional CRDT `Dot`, `OrSet`, `OrMap`, `CrdtEnvelope`, `CrdtReplica`, and future-facing `DeltaCrdt` APIs behind the `crdt` feature.
+- CRDT envelope encoding with optional zstd compression outside the authoritative Publisher/Subscriber packet protocol.
+- OR-Set, OR-Map, local replica exchange, and PubNub CRDT examples.
+- Deterministic, property, fault-simulation, and benchmark coverage for the new CRDT APIs.
+
 - High-level `Publisher::encode` and `Subscriber::receive` APIs.
 - Configurable packet decoding and resource limits.
 - Wire V4 header and payload integrity validation.

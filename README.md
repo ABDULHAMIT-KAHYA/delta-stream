@@ -1,4 +1,4 @@
-# DeltaStream
+﻿# DeltaStream
 
 <p align="center">
   <strong>Reliable application-state synchronization for Rust.</strong>
@@ -50,7 +50,7 @@ DeltaStream provides:
 
 ```toml
 [dependencies]
-delta-stream = "0.31.0"
+delta-stream = "0.32.0"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -204,63 +204,81 @@ A rejected packet does not partially mutate subscriber state.
 
 ## Compatibility
 
-DeltaStream `0.31.0` writes wire version `3`.
+DeltaStream `0.32.0` writes wire version `3` by default.
 
-The current decoder accepts:
+Supported wire versions:
 
-```text
-wire versions 2..=3
-```
+| Version      | Checksum coverage  |
+| ------------ | ------------------ |
+| V2           | Payload            |
+| V3 (default) | Payload            |
+| V4 (opt-in)  | Header and payload |
 
-Schema compatibility is based on the `DeltaState` schema hash. Incompatible deltas are rejected, while snapshot migrations remain explicit through `MigrationRegistry`.
+Version 4 extends CRC32 integrity coverage without increasing
+the wire header size.
+
+Explicit version selection is available through
+`Packet::encode_with_version()` and
+`PublisherSession::with_wire_version()`.
+
+Schema compatibility is based on the `DeltaState` schema hash.
+Incompatible deltas are rejected, while snapshot migrations
+remain explicit through `MigrationRegistry`.
 
 See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ## Optional CRDT Support
 
-The `crdt` feature adds a separate multi-writer replicated-value layer. It does not change the authoritative `Publisher`/`Subscriber` synchronization API.
+The `crdt` feature adds a separate multi-writer replicated-value layer. It does not change the authoritative `Publisher`/`Subscriber` synchronization API, and both models can be used in the same application.
+
+Authoritative mode:
+
+```text
+Application
+    |
+Publisher / Subscriber
+    |
+DeltaStream snapshot, delta and recovery
+    |
+PubNub / WebSocket / TCP / QUIC
+```
+
+CRDT mode:
+
+```text
+Application
+    |
+CRDT merge logic
+    |
+DeltaStream envelope / encoding / compression
+    |
+PubNub / WebSocket / TCP / QUIC
+```
 
 ```toml
 [dependencies]
-delta-stream = { version = "0.31.0", features = ["crdt"] }
+delta-stream = { version = "0.32.0", features = ["crdt"] }
 ```
 
-Current CRDT types are `GCounter`, `PNCounter`, and `LwwRegister`. Their state-based merge operations tolerate duplicate and reordered delivery after every replica eventually receives the same states. The transport still handles delivery, authentication, encryption, and persistence.
+Current CRDT types are `GCounter`, `PNCounter`, `LwwRegister`, `OrSet`, and `OrMap`. `CrdtReplica` and CRDT envelopes make the full-state exchange workflow explicit: mutate local state, create an envelope, encode bytes, deliver bytes through any transport, decode, and merge.
 
-```rust
-use delta_stream::crdt::{Crdt, GCounter, ReplicaId};
+Duplicate and reordered CRDT messages are safe, but eventual delivery is still required for convergence. PubNub and other transports deliver bytes; they are not the merge authority and do not provide central conflict resolution. CRDT envelope compression is optional and separate from authoritative packet sequencing.
 
-# fn main() -> Result<(), delta_stream::crdt::CrdtError> {
-let a = ReplicaId::new("a")?;
-let b = ReplicaId::new("b")?;
-let mut left = GCounter::new();
-let mut right = GCounter::new();
+`LwwRegister` timestamps are supplied by the application; use monotonic logical timestamps, Lamport clocks, or another suitable ordering source. This feature does not claim arbitrary Rust struct CRDT support, collaborative-text semantics, authentication, encryption, or persistence. See [docs/CRDT.md](docs/CRDT.md).
 
-left.increment(&a, 2)?;
-right.increment(&b, 3)?;
-
-left.merge(&right);
-right.merge(&left);
-
-assert_eq!(left.value()?, 5);
-# Ok(())
-# }
-```
-
-`LwwRegister` timestamps are supplied by the application; use monotonic logical timestamps, Lamport clocks, or another suitable ordering source. This feature does not claim arbitrary Rust struct CRDT support or collaborative-document semantics. See [docs/CRDT.md](docs/CRDT.md).
 ## Feature Flags
 
-| Feature | Purpose |
-|---|---|
-| `derive` | Re-export `#[derive(DeltaState)]`. Enabled by default. |
-| `zstd-compression` | Enable adaptive zstd candidates. Enabled by default. |
-| `crdt` | Enable optional state-based CRDT types. Disabled by default. |
-| `pubnub-transport` | Enable the PubNub adapter. |
-| `websocket-transport` | Enable the WebSocket adapter. |
-| `mqtt-transport` | Enable the MQTT adapter. |
-| `nats-transport` | Enable the NATS adapter. |
-| `all-transports` | Enable every transport adapter. |
-| `full` | Enable derive, compression, and all transports. |
+| Feature               | Purpose                                                      |
+| --------------------- | ------------------------------------------------------------ |
+| `derive`              | Re-export `#[derive(DeltaState)]`. Enabled by default.       |
+| `zstd-compression`    | Enable adaptive zstd candidates. Enabled by default.         |
+| `crdt`                | Enable optional state-based CRDT types. Disabled by default. |
+| `pubnub-transport`    | Enable the PubNub adapter.                                   |
+| `websocket-transport` | Enable the WebSocket adapter.                                |
+| `mqtt-transport`      | Enable the MQTT adapter.                                     |
+| `nats-transport`      | Enable the NATS adapter.                                     |
+| `all-transports`      | Enable every transport adapter.                              |
+| `full`                | Enable derive, compression, and all transports.              |
 
 Transport features remain optional, so the core crate does not require an async runtime unless a selected adapter needs one.
 
@@ -269,10 +287,16 @@ Transport features remain optional, so the core crate does not require an async 
 ```powershell
 cargo run --example basic_sync
 cargo run --example recovery
+cargo run --example crdt_orset --features crdt
+cargo run --example crdt_ormap --features crdt
+cargo run --example crdt_replica_exchange --features crdt
+cargo run --example crdt_pubnub --features "crdt pubnub-transport"
 ```
 
 - `basic_sync` demonstrates snapshot and delta synchronization.
 - `recovery` drops a packet, detects the gap, applies a recovery snapshot, and verifies convergence.
+- `crdt_orset`, `crdt_ormap`, and `crdt_replica_exchange` demonstrate CRDT convergence behind `--features crdt`.
+- `crdt_pubnub` demonstrates PubNub as a CRDT byte-delivery layer behind `--features "crdt pubnub-transport"`.
 
 ## Validation
 
@@ -304,7 +328,7 @@ cargo +nightly fuzz run subscriber_receive
 
 Native Windows fuzzing may require the Visual Studio C++ AddressSanitizer runtime.
 
-Both targets completed extended pre-release runs for `0.31.0` without crash artifacts or sanitizer failures. Fuzzing does not replace a formal security audit.
+Both targets completed extended pre-release runs for `0.32.0` without crash artifacts or sanitizer failures. Fuzzing does not replace a formal security audit.
 
 ## Limitations
 
@@ -336,4 +360,3 @@ Before `1.0`, minor releases may refine APIs and compatibility rules.
 ## License
 
 Licensed under the [MIT License](LICENSE).
-

@@ -1,4 +1,4 @@
-name: CI
+﻿name: CI
 
 on:
   push:
@@ -16,21 +16,25 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo check --workspace
+      - run: cargo check --workspace --no-default-features
       - run: cargo check --workspace --features crdt
       - run: cargo check --workspace --all-features
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo test --workspace --features crdt
       - run: cargo test --workspace --all-features
+      - run: cargo test --workspace --features crdt --doc
       - run: cargo doc --workspace --all-features --no-deps
       - run: cargo run --example basic_sync
       - run: cargo run --example recovery
       - run: cargo run --example crdt_counter --features crdt
       - run: cargo run --example crdt_register --features crdt
-      - run: cargo bench --no-run
+      - run: cargo run --example crdt_orset --features crdt
+      - run: cargo run --example crdt_ormap --features crdt
+      - run: cargo run --example crdt_replica_exchange --features crdt
       - run: cargo bench --bench crdt --features crdt --no-run
       - run: cargo package -p delta-stream-derive --allow-dirty
-      - run: cargo package -p delta-stream --allow-dirty --no-verify
+      - run: cargo package -p delta-stream --allow-dirty
       - run: cargo run --release -- --validate-v30
 
   feature-matrix:

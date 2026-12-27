@@ -5,9 +5,14 @@
 //! serialized into transport-independent bytes with [`encode_crdt`] when the `crdt`
 //! feature is enabled.
 
+mod dot;
+mod envelope;
 mod gcounter;
 mod lww_register;
+mod ormap;
+mod orset;
 mod pncounter;
+mod replica;
 mod replica_id;
 
 use serde::{de::DeserializeOwned, Serialize};
@@ -16,9 +21,17 @@ use std::{
     fmt::{Display, Formatter},
 };
 
+pub use dot::Dot;
+pub use envelope::{
+    decode_crdt_envelope, encode_crdt_envelope, encode_crdt_envelope_with_config, CrdtCompression,
+    CrdtEncodeConfig, CrdtEnvelope, CrdtPayload,
+};
 pub use gcounter::GCounter;
 pub use lww_register::LwwRegister;
+pub use ormap::OrMap;
+pub use orset::OrSet;
 pub use pncounter::PNCounter;
+pub use replica::CrdtReplica;
 pub use replica_id::ReplicaId;
 
 /// State-based merge semantics for a CRDT value.
@@ -35,10 +48,25 @@ pub trait Crdt {
     fn merge(&mut self, other: &Self) -> bool;
 }
 
+/// Future-facing trait for CRDTs that can produce mathematically valid native deltas.
+///
+/// Existing state-based CRDTs are not forced to implement this. DeltaStream does not
+/// synthesize byte-level deltas for CRDTs because ordinary authoritative deltas are not
+/// safe to apply to replicas with unrelated base states.
+pub trait DeltaCrdt: Crdt {
+    type Delta: Clone + Serialize + DeserializeOwned;
+
+    fn generate_delta(&mut self) -> Option<Self::Delta>;
+
+    fn merge_delta(&mut self, delta: &Self::Delta) -> bool;
+}
+
 /// Decode limits for CRDT values encoded with [`encode_crdt`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CrdtDecodeConfig {
-    /// Maximum encoded JSON byte length accepted by [`decode_crdt`].
+    /// Maximum encoded JSON or envelope byte length accepted by CRDT decoders.
+    ///
+    /// For compressed CRDT envelopes, this is also the maximum decompressed payload size.
     pub max_encoded_bytes: usize,
 }
 
@@ -61,6 +89,14 @@ pub enum CrdtError {
     ValueOverflow,
     /// Encoded input exceeded the configured decode limit.
     EncodedValueTooLarge { limit: usize, actual: usize },
+    /// Decoded or decompressed input exceeded the configured decode limit.
+    DecodedValueTooLarge { limit: usize, actual: Option<usize> },
+    /// CRDT envelope bytes are invalid.
+    InvalidEnvelope(String),
+    /// The CRDT envelope requested a compression method this build cannot decode.
+    UnsupportedCompression(u8),
+    /// Compression or decompression failed.
+    Compression(String),
     /// Serialization failed.
     Serialization(serde_json::Error),
     /// Deserialization failed.
@@ -77,6 +113,22 @@ impl Display for CrdtError {
                 f,
                 "encoded CRDT value too large: {actual} bytes exceeds limit {limit} bytes"
             ),
+            Self::DecodedValueTooLarge {
+                limit,
+                actual: Some(actual),
+            } => write!(
+                f,
+                "decoded CRDT value too large: {actual} bytes exceeds limit {limit} bytes"
+            ),
+            Self::DecodedValueTooLarge {
+                limit,
+                actual: None,
+            } => write!(f, "decoded CRDT value exceeds limit {limit} bytes"),
+            Self::InvalidEnvelope(msg) => write!(f, "invalid CRDT envelope: {msg}"),
+            Self::UnsupportedCompression(value) => {
+                write!(f, "unsupported CRDT envelope compression {value}")
+            }
+            Self::Compression(msg) => write!(f, "CRDT compression error: {msg}"),
             Self::Serialization(err) => write!(f, "CRDT serialization error: {err}"),
             Self::Deserialization(err) => write!(f, "CRDT deserialization error: {err}"),
         }
