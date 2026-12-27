@@ -234,6 +234,10 @@ delta-stream = { version = "0.33.0", features = ["all-codecs"] }
 
 Serialization codecs and the DeltaStream packet envelope serve different purposes. Codec selection determines how supported data is serialized, while the packet envelope carries synchronization and integrity metadata.
 
+Typed synchronization is available through `CodecPublisher` and `CodecSubscriber`, with custom serialization supported through `StateCodec<T>`.
+
+See [Codecs](docs/CODECS.md) for usage and configuration.
+
 ## Decode Safety
 
 `Packet::from_bytes` and `Subscriber::receive` use bounded defaults:
@@ -264,15 +268,17 @@ See [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Compatibility
 
-The wire protocol documented for DeltaStream `0.32.0` supports the following versions:
+DeltaStream 0.33.0 supports wire versions 2 through 5.
 
-| Version                | Checksum coverage  |
-| ---------------------- | ------------------ |
-| V2                     | Payload            |
-| V3 (default in 0.32.0) | Payload            |
-| V4 (opt-in in 0.32.0)  | Header and payload |
+| Wire version | Integrity coverage |
+| --- | --- |
+| V2 | Payload checksum |
+| V3 (legacy default) | Payload checksum |
+| V4 | Header and payload integrity |
+| V5 | Header, payload and reconstructed-state integrity |
 
-Version 4 extends CRC32 integrity coverage without increasing the wire header size.
+Legacy synchronization APIs retain wire V3 by default.
+Typed codec synchronization uses wire V5.
 
 Explicit version selection is available through:
 
@@ -283,7 +289,9 @@ Schema compatibility is based on the `DeltaState` schema hash.
 
 Incompatible deltas are rejected, while snapshot migrations remain explicit through `MigrationRegistry`.
 
-See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for protocol and schema compatibility details.
+CRC32 and state hashes provide corruption detection, not cryptographic authentication.
+
+See [Compatibility](docs/COMPATIBILITY.md) for details.
 
 ## Optional CRDT Support
 
