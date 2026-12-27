@@ -1,7 +1,7 @@
 use crate::{
     error::DeltaError,
     fast_selector::{ChangeProfile, SelectorPolicy, StrategyAdvisor},
-    packet::Packet,
+    packet::{Packet, MAX_LOGICAL_PAYLOAD},
     runtime::RuntimeMetrics,
     smart_delta::{self, SmartDeltaKind, SmartDeltaPolicy},
     sync::fnv1a64,
@@ -74,11 +74,14 @@ impl FastByteStateEncoder {
     }
 
     pub fn encode(&mut self, current: &[u8]) -> Result<Packet, DeltaError> {
-        self.sequence = self
+        if current.len() > MAX_LOGICAL_PAYLOAD {
+            return Err(DeltaError::ResourceLimit("byte state size"));
+        }
+        let sequence = self
             .sequence
             .checked_add(1)
             .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
-        let sequence = self.sequence;
+        let mut advisor = self.advisor.clone();
         let snapshot = Packet::snapshot(
             sequence,
             fnv1a64(current),
@@ -94,7 +97,7 @@ impl FastByteStateEncoder {
         if let Some(previous) = &self.previous {
             let profile = ChangeProfile::analyze(previous, current);
             profile_out = Some(profile);
-            let shortlist = self.advisor.shortlist(profile);
+            let shortlist = advisor.shortlist(profile);
             let previous_hash = fnv1a64(previous);
             for kind in shortlist {
                 let candidate = smart_delta::encode_candidate(
@@ -110,15 +113,16 @@ impl FastByteStateEncoder {
                     self.schema_hash,
                     candidate.payload,
                 );
+                if delta.payload.len() > MAX_LOGICAL_PAYLOAD {
+                    continue;
+                }
                 considered += 1;
                 if delta.encoded_len() < best.encoded_len() {
                     best = delta.clone();
                     mode = V30EncodeMode::Delta(kind);
                 }
                 if self.policy.enable_zstd
-                    && self
-                        .advisor
-                        .should_compress(delta.payload.len(), self.policy.min_zstd_payload)
+                    && advisor.should_compress(delta.payload.len(), self.policy.min_zstd_payload)
                 {
                     let compressed = delta.zstd_candidate(
                         self.policy.zstd_level,
@@ -127,7 +131,7 @@ impl FastByteStateEncoder {
                     considered += 1;
                     let won = compressed.is_compressed()
                         && compressed.encoded_len() < delta.encoded_len();
-                    self.advisor.observe_compression(won);
+                    advisor.observe_compression(won);
                     if compressed.is_compressed() && compressed.encoded_len() < best.encoded_len() {
                         best = compressed;
                         mode = V30EncodeMode::DeltaZstd(kind);
@@ -135,10 +139,8 @@ impl FastByteStateEncoder {
                 }
             }
             match mode {
-                V30EncodeMode::Delta(k) | V30EncodeMode::DeltaZstd(k) => {
-                    self.advisor.observe_winner(k)
-                }
-                _ => self.advisor.observe_no_delta(),
+                V30EncodeMode::Delta(k) | V30EncodeMode::DeltaZstd(k) => advisor.observe_winner(k),
+                _ => advisor.observe_no_delta(),
             }
         } else if self.policy.enable_zstd && current.len() >= self.policy.min_zstd_payload {
             let compressed =
@@ -150,6 +152,9 @@ impl FastByteStateEncoder {
             }
         }
 
+        best.validate_wire()?;
+        self.sequence = sequence;
+        self.advisor = advisor;
         self.metrics.encoded_packets = self.metrics.encoded_packets.saturating_add(1);
         self.metrics.input_bytes = self
             .metrics
@@ -186,6 +191,9 @@ impl FastByteStateEncoder {
     }
 
     pub fn recovery_snapshot(&self, current: &[u8]) -> Result<Packet, DeltaError> {
+        if current.len() > MAX_LOGICAL_PAYLOAD {
+            return Err(DeltaError::ResourceLimit("byte state size"));
+        }
         Ok(Packet::snapshot(
             self.sequence,
             fnv1a64(current),

@@ -158,8 +158,7 @@ impl Packet {
         Self::decode_with_config(bytes, config)
     }
 
-    /// Serializes this packet into the DeltaStream wire format.
-    pub fn encode(&self) -> Result<Vec<u8>, DeltaError> {
+    pub(crate) fn validate_wire(&self) -> Result<u32, DeltaError> {
         if self.flags & !KNOWN_FLAGS != 0 {
             return Err(DeltaError::InvalidPacket("unknown packet flags".into()));
         }
@@ -169,8 +168,13 @@ impl Packet {
                 actual: self.payload.len(),
             });
         }
-        let payload_len = u32::try_from(self.payload.len())
-            .map_err(|_| DeltaError::InvalidPacket("payload too large".into()))?;
+        u32::try_from(self.payload.len())
+            .map_err(|_| DeltaError::InvalidPacket("payload too large".into()))
+    }
+
+    /// Serializes this packet into the DeltaStream wire format.
+    pub fn encode(&self) -> Result<Vec<u8>, DeltaError> {
+        let payload_len = self.validate_wire()?;
         let mut out = Vec::with_capacity(self.encoded_len());
         out.extend_from_slice(&MAGIC);
         out.push(WIRE_VERSION);

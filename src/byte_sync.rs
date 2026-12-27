@@ -1,6 +1,6 @@
 use crate::{
     error::DeltaError,
-    packet::{DecodeConfig, Packet, PacketKind},
+    packet::{DecodeConfig, Packet, PacketKind, MAX_LOGICAL_PAYLOAD},
     smart_delta::{self, AdaptiveTuner, SmartDeltaKind, SmartDeltaPolicy},
     sync::fnv1a64,
 };
@@ -69,11 +69,14 @@ impl ByteStateEncoder {
     }
 
     pub fn encode(&mut self, current: &[u8]) -> Result<Packet, DeltaError> {
-        self.sequence = self
+        if current.len() > MAX_LOGICAL_PAYLOAD {
+            return Err(DeltaError::ResourceLimit("byte state size"));
+        }
+        let sequence = self
             .sequence
             .checked_add(1)
             .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
-        let sequence = self.sequence;
+        let mut tuner = self.tuner;
         let snapshot = Packet::snapshot(
             sequence,
             fnv1a64(current),
@@ -86,12 +89,11 @@ impl ByteStateEncoder {
         let mut best_score = snapshot_bytes;
         let mut considered = 1usize;
 
-        if self.policy.enable_zstd && self.tuner.should_try_zstd(snapshot.payload.len()) {
+        if self.policy.enable_zstd && tuner.should_try_zstd(snapshot.payload.len()) {
             let compressed = snapshot
                 .zstd_candidate(self.policy.zstd_level, self.policy.min_compression_savings)?;
             considered += 1;
-            self.tuner
-                .observe_compression(snapshot.encoded_len(), compressed.encoded_len());
+            tuner.observe_compression(snapshot.encoded_len(), compressed.encoded_len());
             let score = compressed
                 .encoded_len()
                 .saturating_add(if compressed.is_compressed() {
@@ -117,6 +119,9 @@ impl ByteStateEncoder {
                     self.schema_hash,
                     candidate.payload,
                 );
+                if delta.payload.len() > MAX_LOGICAL_PAYLOAD {
+                    continue;
+                }
                 considered += 1;
                 if delta.encoded_len() < best_score {
                     best_score = delta.encoded_len();
@@ -124,14 +129,13 @@ impl ByteStateEncoder {
                     mode = ByteEncodeMode::Delta(candidate.kind);
                 }
 
-                if self.policy.enable_zstd && self.tuner.should_try_zstd(delta.payload.len()) {
+                if self.policy.enable_zstd && tuner.should_try_zstd(delta.payload.len()) {
                     let compressed = delta.zstd_candidate(
                         self.policy.zstd_level,
                         self.policy.min_compression_savings,
                     )?;
                     considered += 1;
-                    self.tuner
-                        .observe_compression(delta.encoded_len(), compressed.encoded_len());
+                    tuner.observe_compression(delta.encoded_len(), compressed.encoded_len());
                     let score =
                         compressed
                             .encoded_len()
@@ -149,6 +153,9 @@ impl ByteStateEncoder {
             }
         }
 
+        best.validate_wire()?;
+        self.sequence = sequence;
+        self.tuner = tuner;
         self.previous = Some(current.to_vec());
         self.last_decision = Some(ByteEncodeDecision {
             mode,
@@ -160,6 +167,9 @@ impl ByteStateEncoder {
     }
 
     pub fn recovery_snapshot(&self, current: &[u8]) -> Result<Packet, DeltaError> {
+        if current.len() > MAX_LOGICAL_PAYLOAD {
+            return Err(DeltaError::ResourceLimit("byte state size"));
+        }
         let snapshot = Packet::snapshot(
             self.sequence,
             fnv1a64(current),

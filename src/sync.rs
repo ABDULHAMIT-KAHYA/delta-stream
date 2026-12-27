@@ -35,12 +35,10 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 fn raw_snapshot(sequence: u64, state: &AgentState) -> Result<Packet, DeltaError> {
-    Ok(Packet::snapshot(
-        sequence,
-        state_hash(state)?,
-        agent_schema_hash(),
-        encode_agent_state(state)?,
-    ))
+    let bytes = encode_agent_state(state)?;
+    let snapshot = Packet::snapshot(sequence, fnv1a64(&bytes), agent_schema_hash(), bytes);
+    snapshot.validate_wire()?;
+    Ok(snapshot)
 }
 
 #[derive(Debug, Default)]
@@ -62,16 +60,14 @@ impl Encoder {
     /// Builds safe snapshot and delta candidates and lets the configured policy
     /// policy choose raw or zstd-compressed representation.
     pub fn encode(&mut self, state: &AgentState) -> Result<Packet, DeltaError> {
-        self.sequence = self.sequence.saturating_add(1);
-        let sequence = self.sequence;
+        let sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
         let snapshot = raw_snapshot(sequence, state)?;
 
-        let packet = match &self.last_state {
-            None => {
-                let (selected, decision) = self.policy.select_initial(snapshot)?;
-                self.last_decision = Some(decision);
-                selected
-            }
+        let (packet, decision) = match &self.last_state {
+            None => self.policy.select_initial(snapshot)?,
             Some(previous) => {
                 let delta = AgentDelta::between(previous, state);
                 let delta = Packet::delta(
@@ -81,21 +77,27 @@ impl Encoder {
                     agent_schema_hash(),
                     encode_agent_delta(&delta)?,
                 );
-                let (selected, decision) = self.policy.select(snapshot, delta)?;
-                self.last_decision = Some(decision);
-                selected
+                self.policy.select(snapshot, delta)?
             }
         };
 
+        packet.validate_wire()?;
         self.last_state = Some(state.clone());
+        self.sequence = sequence;
+        self.last_decision = Some(decision);
         Ok(packet)
     }
 
     pub fn force_snapshot(&mut self, state: &AgentState) -> Result<Packet, DeltaError> {
-        self.sequence = self.sequence.saturating_add(1);
-        self.last_state = Some(state.clone());
-        let snapshot = raw_snapshot(self.sequence, state)?;
+        let sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
+        let snapshot = raw_snapshot(sequence, state)?;
         let (packet, decision) = self.policy.select_initial(snapshot)?;
+        packet.validate_wire()?;
+        self.last_state = Some(state.clone());
+        self.sequence = sequence;
         self.last_decision = Some(decision);
         Ok(packet)
     }
@@ -247,17 +249,16 @@ impl<T: DeltaState> GenericEncoder<T> {
     }
 
     pub fn encode(&mut self, state: &T) -> Result<Packet, DeltaError> {
-        self.sequence = self.sequence.saturating_add(1);
-        let sequence = self.sequence;
+        let sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
         let bytes = encode_generic_snapshot(state)?;
         let snapshot = Packet::snapshot(sequence, fnv1a64(&bytes), T::schema_hash(), bytes);
+        snapshot.validate_wire()?;
 
-        let packet = match &self.last_state {
-            None => {
-                let (selected, decision) = self.policy.select_initial(snapshot)?;
-                self.last_decision = Some(decision);
-                selected
-            }
+        let (packet, decision) = match &self.last_state {
+            None => self.policy.select_initial(snapshot)?,
             Some(previous) => {
                 let old = encode_generic_snapshot(previous)?;
                 let delta = JsonFieldDelta::between(previous, state)?;
@@ -268,22 +269,29 @@ impl<T: DeltaState> GenericEncoder<T> {
                     T::schema_hash(),
                     encode_generic_delta(&delta)?,
                 );
-                let (selected, decision) = self.policy.select(snapshot, delta)?;
-                self.last_decision = Some(decision);
-                selected
+                self.policy.select(snapshot, delta)?
             }
         };
 
+        packet.validate_wire()?;
         self.last_state = Some(state.clone());
+        self.sequence = sequence;
+        self.last_decision = Some(decision);
         Ok(packet)
     }
 
     pub fn force_snapshot(&mut self, state: &T) -> Result<Packet, DeltaError> {
-        self.sequence = self.sequence.saturating_add(1);
+        let sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or(DeltaError::InvalidState("sequence exhausted"))?;
         let bytes = encode_generic_snapshot(state)?;
-        self.last_state = Some(state.clone());
-        let snapshot = Packet::snapshot(self.sequence, fnv1a64(&bytes), T::schema_hash(), bytes);
+        let snapshot = Packet::snapshot(sequence, fnv1a64(&bytes), T::schema_hash(), bytes);
+        snapshot.validate_wire()?;
         let (packet, decision) = self.policy.select_initial(snapshot)?;
+        packet.validate_wire()?;
+        self.last_state = Some(state.clone());
+        self.sequence = sequence;
         self.last_decision = Some(decision);
         Ok(packet)
     }
@@ -291,6 +299,7 @@ impl<T: DeltaState> GenericEncoder<T> {
     pub fn recovery_snapshot(&self, state: &T) -> Result<Packet, DeltaError> {
         let bytes = encode_generic_snapshot(state)?;
         let snapshot = Packet::snapshot(self.sequence, fnv1a64(&bytes), T::schema_hash(), bytes);
+        snapshot.validate_wire()?;
         Ok(self.policy.select_initial(snapshot)?.0)
     }
 
