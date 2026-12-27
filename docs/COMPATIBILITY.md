@@ -1,7 +1,6 @@
-﻿# DeltaStream Compatibility
+# DeltaStream Compatibility
 
-This document describes the compatibility behavior of the current
-0.32.0 development tree. It is based on the implementation in this
+This document describes the compatibility behavior of the 0.33.0 release. It is based on the implementation in this
 repository, not on a long-term 1.0 stability promise.
 
 ## Crate API
@@ -26,15 +25,15 @@ Using the provided packet constructors is recommended.
 
 ## Wire Format
 
-The default writer emits wire version `3`.
-The current reader accepts versions `2..=5`.
+Legacy synchronization APIs emit wire version `3` by default.
+Typed codec synchronization uses V5. Packet readers accept versions `2..=5`.
 
 | Version | Header   | Checksum coverage  | Target integrity | Support                  |
 | ------- | -------- | ------------------ | ---------------- | ------------------------ |
 | 2       | 46 bytes | Payload            | No               | Read and write           |
 | 3       | 46 bytes | Payload            | No               | Read and write (default) |
 | 4       | 46 bytes | Header and payload | No               | Read and write (opt-in)  |
-| 5       | 54 bytes | Header and payload | Yes              | Read and write (opt-in)  |
+| 5       | 54 bytes | Header and payload | Yes              | Read and write (required for typed codecs; opt-in for legacy APIs) |
 
 ### Version 4
 
@@ -129,14 +128,22 @@ deliberate packet modification.
 
 ## Serialization Compatibility
 
-DeltaStream currently provides three synchronization paths:
+DeltaStream provides the following authoritative synchronization paths:
 
 - Specialized binary serialization for AgentState.
 - JSON serialization and field-level deltas for generic DeltaState.
 - Format-independent byte synchronization through the byte engines.
+- Typed V5 synchronization with `CodecPublisher`, `CodecSubscriber`, and
+  `StateCodec<T>` (JSON, optional CBOR and MessagePack, or a custom codec).
 
 Applications can use external serialization formats with the
 byte engines by supplying serialized byte buffers.
+
+Typed codec streams require compatible application schema and codec identities.
+See [Codecs](CODECS.md) for configuration and deterministic serialization.
+
+The optional state-based CRDT layer uses a separate envelope, not the
+authoritative V2–V5 packet protocol. See [CRDT support](CRDT.md).
 
 ### Deterministic JSON Serialization
 
@@ -198,8 +205,8 @@ V5 recovery packets preserve target integrity metadata.
 ## What Is Guaranteed Today
 
 - Existing V2 through V4 wire formats remain supported.
-- V3 remains the default wire version.
-- V5 is explicitly opt-in.
+- V3 remains the default for legacy synchronization APIs.
+- V5 is opt-in for legacy synchronization and is used by typed codec streams.
 - High-level publisher encoding uses the configured wire version.
 - Subscriber receive uses the configured decoding limits.
 - Malformed envelopes and checksum mismatches are rejected

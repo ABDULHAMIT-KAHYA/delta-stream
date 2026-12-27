@@ -1,6 +1,6 @@
 # Benchmarks
 
-DeltaStream benchmark numbers are workload-specific. This document records the important V30 observations without presenting them as universal results.
+DeltaStream benchmark numbers are workload-specific. This document records historical V25/V30 observations and the encoder optimization results reported for 0.33.0. These are not universal performance guarantees or measurements of the final release commit.
 
 ## 100 KiB sparse-update workload
 
@@ -35,6 +35,21 @@ V30 fast 100 KiB / 1% encode midpoint: 0.3065 ms
 ```
 
 That is approximately a 3.6× reduction in the measured encoder benchmark time. The end-to-end 100,000-update executable benchmark improved from roughly 86.5 s in V25 to roughly 42.4 s in V30, but the two forms of benchmark measure different amounts of surrounding work.
+
+## 0.33.0 encoder optimization
+
+A reported V30 encoder benchmark for a 100 KiB state with approximately 1% mutations measured:
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Encoding latency | 293.03 µs | 246.67 µs |
+| Estimated updates/s | 3,413 | 4,054 |
+
+This is approximately 15.8% lower latency and 18.8% higher estimated
+encoding throughput (reciprocal of latency). These are not measured network
+throughput figures. The sparse and range strategies were retained to avoid
+observed workload-specific regressions. The original benchmark environment
+and exact commit should accompany any independently reproduced result.
 
 ## Partial repair
 
@@ -78,6 +93,12 @@ cargo run --release -- --partial-repair
 cargo run --release -- --v30-torture-max 2000 50000
 cargo run --release -- --resync-storm 10000
 cargo bench
+cargo bench --bench fast_encoder
+cargo bench --bench public_api
+cargo bench --bench codec --features all-codecs
+cargo bench --bench serialization --features all-codecs
+cargo bench --bench strategy_comparison
+cargo bench --bench crdt --features crdt
 ```
 
 Record CPU model, Rust version, OS, feature flags, and commit hash when publishing new benchmark numbers.

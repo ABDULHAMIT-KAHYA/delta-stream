@@ -1,6 +1,6 @@
 # Pluggable Serialization
 
-DeltaStream supports explicit serialization codecs independently
+In DeltaStream 0.33.0, explicit serialization codecs operate independently
 of its state synchronization engine.
 
 Application state is serialized into bytes before adaptive snapshot
@@ -15,13 +15,13 @@ validated and deserialized before synchronized state is committed.
 | CborCodec        | codec-cbor       | CBOR        |
 | MessagePackCodec | codec-msgpack    | MessagePack |
 
-Enable all optional codecs with `all-codecs`.
+Enable all optional codecs with `all-codecs`. The `full` feature also enables them; CRDT replication is separately opt-in with `crdt`.
 
 ## Installation
 
 ```toml
 [dependencies]
-delta-stream = { version = "0.32", features = ["codec-cbor"] }
+delta-stream = { version = "0.33.0", features = ["codec-cbor"] }
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -108,7 +108,7 @@ Publishers and subscribers must agree on:
 Codec-based streams are separate from the legacy structured
 JSON synchronization API.
 
-The existing Publisher and Subscriber APIs remain available.
+The existing `Publisher` and `Subscriber` APIs remain available and retain V3 as their default wire version. See [Compatibility](COMPATIBILITY.md) for version selection and [Protocol](PROTOCOL.md) for integrity semantics.
 
 CodecPublisherBuilder uses V30Policy rather than AdaptivePolicy.
 These policies have different candidate-selection semantics.

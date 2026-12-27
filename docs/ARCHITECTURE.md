@@ -1,14 +1,18 @@
-# DeltaStream V25 architecture
+# DeltaStream architecture (0.33.0)
+
+The current library retains the V25 and V30 byte-state engines and adds
+versioned integrity, typed codecs, and optional independent CRDT replication.
 
 ## Layers
 
 1. **State model** — typed `DeltaState` models or byte-state synchronization.
 2. **Delta strategy layer** — sparse, ranges, XOR, splice, and chunks.
-3. **Adaptive codec layer** — raw snapshot/delta plus optional zstd candidates and a small self-tuning compression threshold.
-4. **Wire protocol** — v3 envelope with sequence/base sequence, schema hash, CRC32, flags, and bounded payload sizes.
+3. **Adaptive encoding layer** — raw snapshot/delta plus optional zstd candidates and a small self-tuning compression threshold.
+4. **Wire protocol** — V2–V5 envelopes with sequence/base sequence, schema hash, CRC32, flags, and bounded payload sizes. Legacy writers default to V3; typed codec streams use V5.
 5. **Receiver safety** — base-sequence/base-hash validation, duplicate/stale suppression, bounded reorder buffering.
 6. **Recovery** — replay missing contiguous history when cheaper than a snapshot; otherwise use an authoritative current snapshot.
 7. **Transport** — PubNub, WebSocket, MQTT, NATS, or local adapters.
+8. **Pluggable serialization** — `StateCodec<T>` maps typed state to bytes; `CodecPublisher` and `CodecSubscriber` synchronize these bytes using V5.
 
 ## Smart delta formats
 
@@ -44,7 +48,7 @@ Divides state into fixed-size chunks and stores only changed chunks.
 
 Best fit: larger states with localized block changes.
 
-## Cost selection
+## V25 exhaustive cost selection
 
 For byte-state synchronization V25 evaluates a family of candidates:
 
@@ -89,15 +93,18 @@ This bounds memory while reducing unnecessary full-state recovery for small gaps
 
 The V25 hard simulation creates one authoritative recovery snapshot for a global outage and clones/reuses that snapshot across affected clients. This models snapshot coalescing and avoids repeated state serialization/compression for identical recovery state.
 
-## Resource limits
+## Default resource limits
 
 The wire envelope continues to enforce:
 
-- maximum wire payload: 64 MiB
+- maximum encoded packet: 64 MiB plus the applicable header
 - maximum decompressed logical packet payload: 64 MiB
 - unknown flag rejection
 - CRC32 verification before application
 - explicit schema checks
+- configured reconstruction limits and V5 target-state verification
+
+`DecodeConfig` permits tighter limits. See [Security](SECURITY.md) for scope.
 
 ## Compatibility
 
@@ -105,6 +112,32 @@ The V25 library keeps the v3 wire envelope and continues accepting the compatibl
 
 ## V30 fast adaptive layer
 
-V30 adds a fast path beside the V25 exhaustive byte-state encoder. `ChangeProfile` scans a transition once, `StrategyAdvisor` shortlists likely delta families and learns recent winners, and `FastByteStateEncoder` evaluates only that bounded shortlist. The wire packet remains protocol v3.
+V30 adds a fast path beside the V25 exhaustive byte-state encoder. `ChangeProfile` scans a transition once, `StrategyAdvisor` shortlists likely delta families and learns recent winners, and `FastByteStateEncoder` evaluates only that bounded shortlist. The V30 encoder was introduced with wire protocol V3; current releases also support V4 and V5 as described in [Compatibility](COMPATIBILITY.md).
 
 `PartialRepair` adds chunk-hash based repair for receivers that already hold most of the authoritative state. `recovery_v30` compares retained replay, partial repair, and snapshot by estimated payload cost. `runtime` defines bounded operational policy and observability counters.
+
+
+## Typed codec path (V5)
+
+```text
+Typed state -> StateCodec::encode -> adaptive byte encoder -> V5 packet
+V5 packet -> bounded decode -> reconstruction -> target hash check
+          -> StateCodec::decode -> commit
+```
+
+Codec identity and application schema must agree between endpoints. The typed
+codec path retains the last committed serialized state for recovery and does
+not commit failed serialization or deserialization operations.
+See [Codecs](CODECS.md).
+
+## Optional multi-writer CRDT layer
+
+```text
+Local CRDT -> full-state envelope -> optional zstd -> byte transport
+Received envelope -> bounded decode -> CRDT merge -> local CRDT
+```
+
+The `crdt` feature supplies explicit mergeable state types and replica
+envelopes. It is independent of authoritative packet sequencing and recovery.
+Eventual delivery and valid replica histories are required for convergence.
+See [CRDT support](CRDT.md).

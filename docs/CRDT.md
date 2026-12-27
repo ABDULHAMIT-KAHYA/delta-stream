@@ -1,6 +1,14 @@
-﻿# Optional CRDT Support
+# Optional CRDT Support
 
-DeltaStream supports two independent synchronization models.
+DeltaStream 0.33.0 supports two independent synchronization models. CRDT
+replication is disabled by default and enabled explicitly:
+
+```toml
+[dependencies]
+delta-stream = { version = "0.33.0", features = ["crdt"] }
+```
+
+The `full` feature does not enable `crdt`; use both flags if needed.
 
 Authoritative synchronization keeps one writer in charge of ordered state updates:
 
@@ -40,7 +48,7 @@ pub trait Crdt {
 
 Implementations must make merge idempotent, commutative, and associative. Duplicate and reordered CRDT state messages are safe; eventual delivery is still required for convergence.
 
-DeltaStream handles serialization, optional compression, bounded decoding, controlled errors, and transport-independent bytes. PubNub, WebSocket, TCP, QUIC, files, or IPC only deliver bytes. CRDT convergence does not depend on a central database, broker ordering, or server-side conflict resolution.
+DeltaStream handles serialization, optional compression, bounded decoding, controlled errors, and transport-independent bytes. PubNub, WebSocket, TCP, QUIC, files, or IPC only deliver bytes. Replica identities must be unique and stable, and applications are responsible for maintaining valid replica histories. CRDT convergence does not depend on a central database, broker ordering, or server-side conflict resolution.
 
 ## Supported Types
 
@@ -125,6 +133,16 @@ cargo run --example crdt_pubnub --features "crdt pubnub-transport"
 ```
 
 Run another process with the replica and peer values swapped.
+
+## Local examples
+
+```bash
+cargo run --example crdt_counter --features crdt
+cargo run --example crdt_register --features crdt
+cargo run --example crdt_orset --features crdt
+cargo run --example crdt_ormap --features crdt
+cargo run --example crdt_replica_exchange --features crdt
+```
 
 ## Limitations
 
