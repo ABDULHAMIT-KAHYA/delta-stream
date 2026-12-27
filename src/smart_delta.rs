@@ -1,4 +1,4 @@
-use crate::error::DeltaError;
+use crate::{error::DeltaError, packet::MAX_LOGICAL_PAYLOAD};
 
 const TAG_SPARSE: u8 = 1;
 const TAG_RANGES: u8 = 2;
@@ -154,9 +154,24 @@ pub fn encode_candidate(
 }
 
 pub fn apply(base: &[u8], payload: &[u8]) -> Result<Vec<u8>, DeltaError> {
+    apply_with_limit(base, payload, MAX_LOGICAL_PAYLOAD)
+}
+
+/// Applies a smart delta with an explicit maximum reconstructed state size.
+/// The declared size is checked before any output allocation.
+pub fn apply_with_limit(
+    base: &[u8],
+    payload: &[u8],
+    max_state_bytes: usize,
+) -> Result<Vec<u8>, DeltaError> {
     let (&tag, rest) = payload
         .split_first()
         .ok_or_else(|| DeltaError::InvalidPacket("empty smart delta".into()))?;
+    let mut cursor = 0;
+    let new_len = read_var_usize(rest, &mut cursor)?;
+    if base.len() > max_state_bytes || new_len > max_state_bytes {
+        return Err(DeltaError::ResourceLimit("smart delta state size"));
+    }
     match tag {
         TAG_SPARSE => apply_sparse(base, rest),
         TAG_RANGES => apply_ranges(base, rest),
@@ -210,17 +225,17 @@ fn encode_sparse(previous: &[u8], current: &[u8]) -> Vec<u8> {
 
 fn apply_sparse(base: &[u8], bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
     let mut cursor = 0usize;
-    let new_len = read_var_u64(bytes, &mut cursor)? as usize;
+    let new_len = read_var_usize(bytes, &mut cursor)?;
     if new_len != base.len() {
         return Err(DeltaError::InvalidPacket(
             "sparse delta length mismatch".into(),
         ));
     }
-    let count = read_var_u64(bytes, &mut cursor)? as usize;
+    let count = read_var_usize(bytes, &mut cursor)?;
     let mut out = base.to_vec();
     let mut previous_index = 0usize;
     for n in 0..count {
-        let delta = read_var_u64(bytes, &mut cursor)? as usize;
+        let delta = read_var_usize(bytes, &mut cursor)?;
         let index = if n == 0 {
             delta
         } else {
@@ -279,18 +294,18 @@ fn encode_ranges(previous: &[u8], current: &[u8], max_gap: usize) -> Vec<u8> {
 
 fn apply_ranges(base: &[u8], bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
     let mut cursor = 0usize;
-    let new_len = read_var_u64(bytes, &mut cursor)? as usize;
+    let new_len = read_var_usize(bytes, &mut cursor)?;
     if new_len != base.len() {
         return Err(DeltaError::InvalidPacket(
             "range delta length mismatch".into(),
         ));
     }
-    let count = read_var_u64(bytes, &mut cursor)? as usize;
+    let count = read_var_usize(bytes, &mut cursor)?;
     let mut out = base.to_vec();
     let mut previous_end = 0usize;
     for _ in 0..count {
-        let gap = read_var_u64(bytes, &mut cursor)? as usize;
-        let len = read_var_u64(bytes, &mut cursor)? as usize;
+        let gap = read_var_usize(bytes, &mut cursor)?;
+        let len = read_var_usize(bytes, &mut cursor)?;
         let start = previous_end
             .checked_add(gap)
             .ok_or_else(|| DeltaError::InvalidPacket("range index overflow".into()))?;
@@ -324,7 +339,7 @@ fn encode_xor(previous: &[u8], current: &[u8]) -> Vec<u8> {
 
 fn apply_xor(base: &[u8], bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
     let mut cursor = 0usize;
-    let len = read_var_u64(bytes, &mut cursor)? as usize;
+    let len = read_var_usize(bytes, &mut cursor)?;
     if len != base.len() || bytes.len().saturating_sub(cursor) != len {
         return Err(DeltaError::InvalidPacket(
             "xor delta length mismatch".into(),
@@ -369,10 +384,10 @@ fn encode_splice(previous: &[u8], current: &[u8]) -> Vec<u8> {
 
 fn apply_splice(base: &[u8], bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
     let mut cursor = 0usize;
-    let new_len = read_var_u64(bytes, &mut cursor)? as usize;
-    let prefix = read_var_u64(bytes, &mut cursor)? as usize;
-    let suffix = read_var_u64(bytes, &mut cursor)? as usize;
-    let middle_len = read_var_u64(bytes, &mut cursor)? as usize;
+    let new_len = read_var_usize(bytes, &mut cursor)?;
+    let prefix = read_var_usize(bytes, &mut cursor)?;
+    let suffix = read_var_usize(bytes, &mut cursor)?;
+    let middle_len = read_var_usize(bytes, &mut cursor)?;
     if prefix > base.len() || suffix > base.len().saturating_sub(prefix) {
         return Err(DeltaError::InvalidPacket(
             "splice base bounds invalid".into(),
@@ -396,7 +411,9 @@ fn apply_splice(base: &[u8], bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
         ));
     }
 
-    let mut out = Vec::with_capacity(new_len);
+    let mut out = Vec::new();
+    out.try_reserve_exact(new_len)
+        .map_err(|_| DeltaError::ResourceLimit("smart delta allocation"))?;
     out.extend_from_slice(&base[..prefix]);
     out.extend_from_slice(middle);
     out.extend_from_slice(&base[base.len() - suffix..]);
@@ -437,17 +454,20 @@ fn encode_chunks(previous: &[u8], current: &[u8], chunk_size: usize) -> Vec<u8> 
 
 fn apply_chunks(base: &[u8], bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
     let mut cursor = 0usize;
-    let new_len = read_var_u64(bytes, &mut cursor)? as usize;
-    let chunk_size = read_var_u64(bytes, &mut cursor)? as usize;
+    let new_len = read_var_usize(bytes, &mut cursor)?;
+    let chunk_size = read_var_usize(bytes, &mut cursor)?;
     if chunk_size == 0 {
         return Err(DeltaError::InvalidPacket("zero chunk size".into()));
     }
-    let count = read_var_u64(bytes, &mut cursor)? as usize;
-    let mut out = base.to_vec();
+    let count = read_var_usize(bytes, &mut cursor)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(new_len)
+        .map_err(|_| DeltaError::ResourceLimit("smart delta allocation"))?;
+    out.extend_from_slice(&base[..base.len().min(new_len)]);
     out.resize(new_len, 0);
     let mut previous_chunk = 0usize;
     for n in 0..count {
-        let delta = read_var_u64(bytes, &mut cursor)? as usize;
+        let delta = read_var_usize(bytes, &mut cursor)?;
         let chunk = if n == 0 {
             delta
         } else {
@@ -455,7 +475,7 @@ fn apply_chunks(base: &[u8], bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
                 .checked_add(delta)
                 .ok_or_else(|| DeltaError::InvalidPacket("chunk index overflow".into()))?
         };
-        let len = read_var_u64(bytes, &mut cursor)? as usize;
+        let len = read_var_usize(bytes, &mut cursor)?;
         let start = chunk
             .checked_mul(chunk_size)
             .ok_or_else(|| DeltaError::InvalidPacket("chunk offset overflow".into()))?;
@@ -505,6 +525,9 @@ pub(crate) fn read_var_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, Delt
             .get(*cursor)
             .ok_or_else(|| DeltaError::InvalidPacket("truncated varint".into()))?;
         *cursor += 1;
+        if shift == 63 && (byte & 0x7f) > 1 {
+            return Err(DeltaError::InvalidPacket("varint overflow".into()));
+        }
         value |= ((byte & 0x7f) as u64) << shift;
         if byte & 0x80 == 0 {
             return Ok(value);
@@ -514,4 +537,9 @@ pub(crate) fn read_var_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, Delt
             return Err(DeltaError::InvalidPacket("varint overflow".into()));
         }
     }
+}
+
+fn read_var_usize(bytes: &[u8], cursor: &mut usize) -> Result<usize, DeltaError> {
+    usize::try_from(read_var_u64(bytes, cursor)?)
+        .map_err(|_| DeltaError::InvalidPacket("smart delta integer overflow".into()))
 }

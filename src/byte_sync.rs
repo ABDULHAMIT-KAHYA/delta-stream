@@ -1,6 +1,6 @@
 use crate::{
     error::DeltaError,
-    packet::{Packet, PacketKind},
+    packet::{DecodeConfig, Packet, PacketKind},
     smart_delta::{self, AdaptiveTuner, SmartDeltaKind, SmartDeltaPolicy},
     sync::fnv1a64,
 };
@@ -204,18 +204,31 @@ pub struct ByteStateDecoder {
     sequence: Option<u64>,
     state: Option<Vec<u8>>,
     schema_hash: u64,
+    decode_config: DecodeConfig,
 }
 
 impl ByteStateDecoder {
     pub fn new(schema_name: &str) -> Self {
+        Self::with_decode_config(schema_name, DecodeConfig::default())
+    }
+
+    /// Bounds both packet decoding and reconstructed byte-state size.
+    pub fn with_decode_config(schema_name: &str, decode_config: DecodeConfig) -> Self {
         Self {
             sequence: None,
             state: None,
             schema_hash: fnv1a64(schema_name.as_bytes()),
+            decode_config,
         }
     }
 
     pub fn apply(&mut self, packet: Packet) -> Result<ByteApplyResult, DeltaError> {
+        if packet.encoded_len() > self.decode_config.max_packet_bytes {
+            return Err(DeltaError::PacketTooLarge {
+                limit: self.decode_config.max_packet_bytes,
+                actual: packet.encoded_len(),
+            });
+        }
         if packet.schema_hash != self.schema_hash {
             return Err(DeltaError::SchemaMismatch {
                 expected: self.schema_hash,
@@ -227,7 +240,7 @@ impl ByteStateDecoder {
                 sequence: packet.sequence,
             });
         }
-        let payload = packet.logical_payload()?;
+        let payload = packet.logical_payload_with_config(&self.decode_config)?;
         let next = match packet.kind {
             PacketKind::Snapshot => {
                 if fnv1a64(&payload) != packet.base_hash {
@@ -252,7 +265,11 @@ impl ByteStateDecoder {
                         required_sequence: packet.base_sequence,
                     });
                 }
-                smart_delta::apply(base, &payload)?
+                smart_delta::apply_with_limit(
+                    base,
+                    &payload,
+                    self.decode_config.max_decompressed_bytes,
+                )?
             }
         };
         self.sequence = Some(packet.sequence);

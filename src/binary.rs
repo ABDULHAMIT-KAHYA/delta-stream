@@ -239,11 +239,15 @@ pub fn decode_agent_delta(bytes: &[u8]) -> Result<AgentDelta, DeltaError> {
 }
 
 fn apply_u64_delta(base: u64, delta: i128) -> Result<u64, DeltaError> {
-    let value = base as i128 + delta;
+    let value = (base as i128)
+        .checked_add(delta)
+        .ok_or_else(|| DeltaError::InvalidPacket("u64 delta overflow".into()))?;
     u64::try_from(value).map_err(|_| DeltaError::InvalidPacket("u64 delta overflow".into()))
 }
 fn apply_u8_delta(base: u8, delta: i128) -> Result<u8, DeltaError> {
-    let value = base as i128 + delta;
+    let value = (base as i128)
+        .checked_add(delta)
+        .ok_or_else(|| DeltaError::InvalidPacket("u8 delta overflow".into()))?;
     u8::try_from(value).map_err(|_| DeltaError::InvalidPacket("u8 delta overflow".into()))
 }
 
@@ -301,7 +305,7 @@ impl<'a> Reader<'a> {
         let mut shift = 0u32;
         loop {
             let byte = self.u8()?;
-            if shift >= 128 && byte & 0x7f != 0 {
+            if shift == 126 && (byte & 0x7f) > 3 {
                 return Err(DeltaError::InvalidPacket("varint overflow".into()));
             }
             value |= ((byte & 0x7f) as u128) << shift;
