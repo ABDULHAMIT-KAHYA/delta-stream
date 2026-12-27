@@ -1,6 +1,6 @@
-# DeltaStream Compatibility
+﻿# DeltaStream Compatibility
 
-This document describes the compatibility behavior of the current 0.31.0 development tree. It is based on the implementation in this repository, not on a long-term 1.0 stability promise.
+This document describes the compatibility behavior of the current 0.32.0 development tree. It is based on the implementation in this repository, not on a long-term 1.0 stability promise.
 
 ## Crate API
 
@@ -17,13 +17,45 @@ let result = subscriber.apply(packet)?;
 
 ## Wire Format
 
-The current writer emits wire version `3`. The current reader accepts versions `2..=3` through the packet envelope decoder.
+The default writer emits wire version `3`.
+The current reader accepts versions `2..=4`.
 
-The 0.31.0 changes do not intentionally change the wire envelope. Packet decoding now also enforces configurable encoded-packet and decompressed-payload limits.
+| Version | Checksum coverage | Support |
+| --- | --- | --- |
+| 2 | Payload | Read and write |
+| 3 | Payload | Read and write (default) |
+| 4 | Header and payload | Read and write (opt-in) |
 
-Older writers that emit supported v2 or v3 envelopes can be read when packet metadata, schema hash, compression flags, payload checksum, and payload serialization match what the current state type expects. Newer writers cannot assume older readers will understand future wire versions, flags, or payload conventions.
+Version 4 extends CRC32 coverage to the entire packet,
+excluding the checksum field itself.
+The wire header remains 46 bytes.
 
-Unsupported wire versions return `DeltaError::ProtocolVersionRange`. Unknown packet kinds or flags return `DeltaError::InvalidPacket`.
+Use `Packet::encode_with_version(4)` for explicit V4 encoding.
+
+Realtime publishers can select a version through
+`PublisherSession::with_wire_version(4)`.
+
+The configured session version applies to normal updates,
+recovery snapshots, replay packets, and HelloAck responses.
+
+All subscribers sharing a data topic must support the
+configured version. Configure the publisher before cloning
+or starting the session.
+
+Per-subscriber version selection on a shared topic is not
+supported. Subscribers do not enforce the acknowledged version.
+
+Packet decoding enforces metadata validation, encoded-packet
+limits, decompressed-payload limits, and checksum validation.
+
+Unsupported versions return `DeltaError::ProtocolVersionRange`.
+Invalid metadata returns `DeltaError::InvalidPacket`.
+Checksum mismatches return `DeltaError::ChecksumMismatch`.
+
+CRC32 detects accidental corruption. It does not provide
+cryptographic authentication or protection against deliberate
+packet modification.
+
 
 ## Schema Compatibility
 

@@ -116,7 +116,12 @@ fn local_demo() -> Result<(), DeltaError> {
 
     println!("=== DeltaStream V30 ===");
     println!("library version    : {}", env!("CARGO_PKG_VERSION"));
-    println!("wire protocol      : v{}", crate::packet::WIRE_VERSION);
+    println!(
+        "wire protocol      : v{} (supported v{}..=v{})",
+        crate::packet::DEFAULT_WIRE_VERSION,
+        crate::packet::MIN_WIRE_VERSION,
+        crate::packet::WIRE_VERSION,
+    );
     println!("full JSON state    : {full_json} bytes");
     println!(
         "initial packet     : {:?} / {} bytes",

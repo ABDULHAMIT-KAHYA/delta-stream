@@ -27,9 +27,16 @@ fn v20_four_way_policy_can_choose_compressed_snapshot() {
 fn v20_accepts_v2_wire_envelope() {
     let mut encoder = Encoder::default();
     let packet = encoder.encode(&AgentState::demo()).unwrap();
-    let mut wire = packet.encode().unwrap();
-    wire[2] = delta_stream::packet::MIN_WIRE_VERSION;
-    assert!(Packet::decode(&wire).is_ok());
+
+    let wire = packet.encode_with_version(2).unwrap();
+
+    assert_eq!(wire[2], 2);
+    assert_eq!(Packet::decode(&wire).unwrap(), packet);
+
+    // Verify the legacy payload-only checksum independently.
+    let checksum = u32::from_le_bytes(wire[38..42].try_into().unwrap());
+
+    assert_eq!(checksum, crc32fast::hash(&wire[46..]));
 }
 
 #[test]

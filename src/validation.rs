@@ -52,8 +52,7 @@ pub fn run_release_validation() -> Result<ValidationReport, DeltaError> {
     // Protocol compatibility: v3 writers can accept compatible v2 packets because
     // the v2/v3 header layout is intentionally unchanged.
     let legacy = encoder.recovery_snapshot(&next)?;
-    let mut legacy_bytes = legacy.encode()?;
-    legacy_bytes[2] = crate::packet::MIN_WIRE_VERSION;
+    let legacy_bytes = legacy.encode_with_version(crate::packet::MIN_WIRE_VERSION)?;
     checks.push(("v2 packet accepted", Packet::decode(&legacy_bytes).is_ok()));
 
     // Recovery snapshots must not advance the shared publisher sequence.

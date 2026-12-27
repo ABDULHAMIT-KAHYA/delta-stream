@@ -2,8 +2,11 @@ use crate::error::DeltaError;
 
 const MAGIC: [u8; 2] = *b"DS";
 pub const MIN_WIRE_VERSION: u8 = 2;
-pub const WIRE_VERSION: u8 = 3;
+pub const WIRE_VERSION: u8 = 4;
+pub const DEFAULT_WIRE_VERSION: u8 = 3;
 const HEADER_LEN: usize = 46;
+const CHECKSUM_OFFSET: usize = 38;
+const CHECKSUM_END: usize = 42;
 
 pub const FLAG_COMPRESSED_ZSTD: u16 = 1 << 0;
 pub const KNOWN_FLAGS: u16 = FLAG_COMPRESSED_ZSTD;
@@ -99,6 +102,17 @@ impl Packet {
         crc32fast::hash(&self.payload)
     }
 
+    fn wire_checksum(version: u8, bytes: &[u8]) -> u32 {
+        if version < 4 {
+            return crc32fast::hash(&bytes[HEADER_LEN..]);
+        }
+
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(&bytes[..CHECKSUM_OFFSET]);
+        hasher.update(&bytes[CHECKSUM_END..]);
+        hasher.finalize()
+    }
+
     /// Return a zstd-compressed copy when it is materially smaller.
     /// The original packet is returned when compression does not pay for itself.
     pub fn zstd_candidate(&self, level: i32, min_savings: usize) -> Result<Self, DeltaError> {
@@ -138,7 +152,6 @@ impl Packet {
     }
 
     /// Serializes this packet into the DeltaStream wire format.
-    /// this Human writing no slop
     /// The returned bytes are transport-independent and include the packet header,
     /// payload length, and CRC32 payload checksum.
     pub fn to_bytes(&self) -> Result<Vec<u8>, DeltaError> {
@@ -208,19 +221,35 @@ impl Packet {
     }
     /// Serializes this packet into the DeltaStream wire format.
     pub fn encode(&self) -> Result<Vec<u8>, DeltaError> {
+        self.encode_with_version(DEFAULT_WIRE_VERSION)
+    }
+
+    /// Versions 2 and 3 checksum the payload; version 4 also covers the header.
+    pub fn encode_with_version(&self, version: u8) -> Result<Vec<u8>, DeltaError> {
+        if !(MIN_WIRE_VERSION..=WIRE_VERSION).contains(&version) {
+            return Err(DeltaError::ProtocolVersionRange {
+                received: version,
+                min_supported: MIN_WIRE_VERSION,
+                max_supported: WIRE_VERSION,
+            });
+        }
+
         let payload_len = self.validate_wire()?;
         let mut out = Vec::with_capacity(self.encoded_len());
         out.extend_from_slice(&MAGIC);
-        out.push(WIRE_VERSION);
+        out.push(version);
         out.push(self.kind as u8);
         out.extend_from_slice(&self.flags.to_le_bytes());
         out.extend_from_slice(&self.sequence.to_le_bytes());
         out.extend_from_slice(&self.base_sequence.to_le_bytes());
         out.extend_from_slice(&self.base_hash.to_le_bytes());
         out.extend_from_slice(&self.schema_hash.to_le_bytes());
-        out.extend_from_slice(&self.payload_checksum().to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&payload_len.to_le_bytes());
         out.extend_from_slice(&self.payload);
+
+        let checksum = Self::wire_checksum(version, &out);
+        out[CHECKSUM_OFFSET..CHECKSUM_END].copy_from_slice(&checksum.to_le_bytes());
         Ok(out)
     }
 
@@ -327,7 +356,7 @@ impl Packet {
         }
 
         let payload = &bytes[HEADER_LEN..];
-        let actual = crc32fast::hash(payload);
+        let actual = Self::wire_checksum(version, bytes);
 
         if actual != checksum {
             return Err(DeltaError::ChecksumMismatch {

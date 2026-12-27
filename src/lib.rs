@@ -126,7 +126,8 @@ pub mod ws_broker;
 pub use api::{Publisher, PublisherBuilder, StatePublisher, StateSubscriber, Subscriber};
 pub use error::DeltaError;
 pub use packet::{
-    DecodeConfig, Packet, PacketKind, MAX_LOGICAL_PAYLOAD, MAX_WIRE_PAYLOAD, WIRE_VERSION,
+    DecodeConfig, Packet, PacketKind, DEFAULT_WIRE_VERSION, MAX_LOGICAL_PAYLOAD, MAX_WIRE_PAYLOAD,
+    MIN_WIRE_VERSION, WIRE_VERSION,
 };
 pub use partial_repair::{ChunkManifest, ChunkPatch, PartialRepair};
 pub use runtime::{backpressure_decision, BackpressureDecision, RuntimeLimits, RuntimeMetrics};

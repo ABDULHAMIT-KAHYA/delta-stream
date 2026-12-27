@@ -165,3 +165,95 @@ fn reorder_buffer_rejects_invalid_metadata_before_buffering() {
     assert_eq!(decoder.sequence(), Some(1));
     assert_eq!(decoder.state(), Some(&state));
 }
+#[test]
+fn all_supported_wire_versions_roundtrip() {
+    let packet = Packet::delta(10, 9, 123, 456, vec![1, 2, 3, 4]);
+
+    for version in [2, 3, 4] {
+        let wire = packet.encode_with_version(version).unwrap();
+
+        assert_eq!(wire[2], version);
+        assert_eq!(wire.len(), packet.encoded_len());
+        assert_eq!(Packet::decode(&wire).unwrap(), packet);
+    }
+}
+
+#[test]
+fn default_encoding_remains_v3() {
+    let packet = Packet::snapshot(1, 123, 456, vec![1, 2, 3]);
+
+    assert_eq!(packet.encode().unwrap()[2], 3);
+    assert_eq!(packet.to_bytes().unwrap()[2], 3);
+}
+
+#[test]
+fn v4_rejects_corrupted_header_metadata() {
+    let packet = Packet::delta(10, 9, 123, 456, vec![1, 2, 3]);
+
+    for offset in [4usize, 6, 14, 22, 30] {
+        let mut wire = packet.encode_with_version(4).unwrap();
+
+        wire[offset] ^= 1;
+
+        assert!(
+            matches!(
+                Packet::decode(&wire),
+                Err(DeltaError::ChecksumMismatch { .. })
+            ),
+            "corruption at offset {offset} was not detected"
+        );
+    }
+}
+
+#[test]
+fn v4_rejects_corrupted_payload() {
+    let packet = Packet::snapshot(1, 123, 456, vec![1, 2, 3]);
+    let mut wire = packet.encode_with_version(4).unwrap();
+
+    let last = wire.len() - 1;
+    wire[last] ^= 1;
+
+    assert!(matches!(
+        Packet::decode(&wire),
+        Err(DeltaError::ChecksumMismatch { .. })
+    ));
+}
+
+#[test]
+fn v4_rejects_corrupted_checksum() {
+    let packet = Packet::snapshot(1, 123, 456, vec![1, 2, 3]);
+    let mut wire = packet.encode_with_version(4).unwrap();
+
+    wire[38] ^= 1;
+
+    assert!(matches!(
+        Packet::decode(&wire),
+        Err(DeltaError::ChecksumMismatch { .. })
+    ));
+}
+
+#[test]
+fn unsupported_wire_versions_are_rejected() {
+    let packet = Packet::snapshot(1, 123, 456, vec![1, 2, 3]);
+
+    for version in [0, 1, 5, 255] {
+        assert!(matches!(
+            packet.encode_with_version(version),
+            Err(DeltaError::ProtocolVersionRange { .. })
+        ));
+    }
+}
+
+#[test]
+fn v4_compressed_packet_roundtrips() {
+    let packet = Packet::snapshot(1, 123, 456, vec![42; 4096]);
+    let compressed = packet.zstd_candidate(1, 16).unwrap();
+
+    assert!(compressed.is_compressed());
+
+    let wire = compressed.encode_with_version(4).unwrap();
+    let decoded = Packet::decode(&wire).unwrap();
+
+    assert_eq!(decoded, compressed);
+    assert_eq!(decoded.logical_payload().unwrap(), packet.payload);
+}
